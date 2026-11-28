@@ -8,6 +8,7 @@ import { EventModel } from '../models/Event';
 import { ParticipantModel } from '../models/Participant';
 import { EntryModel } from '../models/Entry';
 import { UserRole, GroupType } from '../types';
+import { recommendationClient } from '../services/recommendationClient';
 
 /**
  * מנהלים (Admins)
@@ -90,61 +91,86 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
   const superAdminPassword = process.env.SUPER_ADMIN_PASSWORD || 'admin770';
 
   if (options.clearExisting) {
-    console.log('🧹 [1/5] מנקה נתונים קיימים...');
+    console.log('🧹 [1/5] מנקה משתתפות, אירועים וכניסות קיימים (משתמשים ומנהלים קיימים נשמרים)...');
     await EntryModel.deleteMany({});
     await EventModel.deleteMany({});
     await ParticipantModel.deleteMany({});
-    await UserModel.deleteMany({});
-    console.log('   ✅ מסד הנתונים נוקה בהצלחה.\n');
+    console.log('   ✅ מסד הנתונים נוקה בהצלחה (ללא מחיקת משתמשים קיימים).\n');
   }
 
   // --------------------------------------------------------------------------
-  // 1. יצירת משתמשים (סופר-אדמין, מנהלים, סורקים)
+  // 1. בדיקה / יצירת משתמשים (סופר-אדמין, מנהלים, סורקים)
   // --------------------------------------------------------------------------
-  console.log('👥 [2/5] יוצר מנהלים וסורקים...');
+  console.log('👥 [2/5] בודק משתמשים קיימים (מנהלים וסורקים)...');
 
-  // סופר אדמין
-  const superAdmin = new UserModel({
-    username: (process.env.SUPER_ADMIN_USERNAME || 'admin').trim().toLowerCase(),
-    password: superAdminPassword,
-    name: process.env.SUPER_ADMIN_NAME || 'מנהל ראשי - משרד',
-    email: 'oriori770@gmail.com',
-    role: UserRole.SuperAdmin,
-    isActive: true,
+  const existingManagersCount = await UserModel.countDocuments({
+    role: { $in: [UserRole.Admin, UserRole.SuperAdmin] },
   });
-  await superAdmin.save();
 
-  // מנהלים
   const createdManagers: any[] = [];
-  for (const m of MANAGERS_DATA) {
-    const user = new UserModel({
-      username: m.username,
-      password: defaultPassword,
-      name: m.name,
-      email: `${m.username}@tishrei.org`,
-      role: UserRole.Admin,
-      isActive: true,
-    });
-    await user.save();
-    createdManagers.push(user);
+  if (existingManagersCount === 0) {
+    const superAdminUsername = (process.env.SUPER_ADMIN_USERNAME || 'admin').trim().toLowerCase();
+    const existingSuperAdmin = await UserModel.findOne({ username: superAdminUsername });
+    if (!existingSuperAdmin) {
+      const superAdmin = new UserModel({
+        username: superAdminUsername,
+        password: superAdminPassword,
+        name: process.env.SUPER_ADMIN_NAME || 'מנהל ראשי - משרד',
+        email: 'oriori770@gmail.com',
+        role: UserRole.SuperAdmin,
+        isActive: true,
+      });
+      await superAdmin.save();
+    }
+
+    for (const m of MANAGERS_DATA) {
+      const existing = await UserModel.findOne({ username: m.username });
+      if (!existing) {
+        const user = new UserModel({
+          username: m.username,
+          password: defaultPassword,
+          name: m.name,
+          email: `${m.username}@tishrei.org`,
+          role: UserRole.Admin,
+          isActive: true,
+        });
+        await user.save();
+        createdManagers.push(user);
+      }
+    }
+    console.log(`   ✅ לא נמצאו מנהלים קיימים — נוצרו מנהל ראשי ו-${createdManagers.length} מנהלים.`);
+  } else {
+    console.log(`   ⏭️ נמצאו כבר ${existingManagersCount} מנהלים במערכת — מדלג על יצירת מנהלים.`);
   }
 
-  // סורקים
+  // סורקים (נדרשים עבור שיוך כניסות)
+  let availableScanners = await UserModel.find({ role: UserRole.Scanner });
   const createdScanners: any[] = [];
-  for (const s of SCANNERS_DATA) {
-    const user = new UserModel({
-      username: s.username,
-      password: defaultPassword,
-      name: s.name,
-      email: `${s.username}@tishrei.org`,
-      role: UserRole.Scanner,
-      isActive: true,
-    });
-    await user.save();
-    createdScanners.push(user);
+  if (availableScanners.length === 0) {
+    for (const s of SCANNERS_DATA) {
+      const existing = await UserModel.findOne({ username: s.username });
+      if (!existing) {
+        const user = new UserModel({
+          username: s.username,
+          password: defaultPassword,
+          name: s.name,
+          email: `${s.username}@tishrei.org`,
+          role: UserRole.Scanner,
+          isActive: true,
+        });
+        await user.save();
+        createdScanners.push(user);
+      }
+    }
+    availableScanners = await UserModel.find({ role: UserRole.Scanner });
+    console.log(`   ✅ נוצרו ${createdScanners.length} עמדות סריקה.\n`);
+  } else {
+    console.log(`   ⏭️ נמצאו כבר ${availableScanners.length} עמדות סריקה קיימות — משתמש בהן.\n`);
   }
 
-  console.log(`   ✅ נוצרו 1 מנהל ראשי, ${createdManagers.length} מנהלים, ו-${createdScanners.length} עמדות סריקה.\n`);
+  if (availableScanners.length === 0) {
+    availableScanners = await UserModel.find({});
+  }
 
   // --------------------------------------------------------------------------
   // 2. יצירת משתתפות (Participants)
@@ -152,36 +178,45 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
   console.log('🎫 [3/5] יוצר משתתפות (תיכונים, סמינרים, דירות, נשים)...');
 
   const now = new Date();
-  const initialRegistrationDate = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000); // נרשמו לפני 14 יום
-  const lateRegistrationDate = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);    // נרשמו אחרי יום כיפור (לפני 6 ימים)
+  const earlyRegistrationDate = new Date(now.getTime() - 32 * 24 * 60 * 60 * 1000);   // נרשמו לפני 32 יום
+  const initialRegistrationDate = new Date(now.getTime() - 18 * 24 * 60 * 60 * 1000); // נרשמו לפני 18 יום
+  const lateRegistrationDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);     // נרשמו אחרי יום כיפור (לפני 7 ימים)
+
+  type Persona =
+    | 'morning_study'
+    | 'farbrengen_evening'
+    | 'celebration_night'
+    | 'all_around_vip'
+    | 'occasional';
 
   const participantsToInsert: any[] = [];
-  const TOTAL_PARTICIPANTS = 70;
+  const participantPersona = new Map<string, Persona>();
+  const TOTAL_PARTICIPANTS = 500;
 
   for (let i = 0; i < TOTAL_PARTICIPANTS; i++) {
     const firstName = FIRST_NAMES[i % FIRST_NAMES.length];
     const lastName = LAST_NAMES[(i * 3 + 7) % LAST_NAMES.length];
-    const city = CITIES[i % CITIES.length];
+    const city = CITIES[(i * 5 + 2) % CITIES.length];
     const barcodeNum = 10001 + i;
-    const phoneNum = `05${(i % 5) + 0}${7700000 + i}`;
+    const phoneNum = `05${i % 5}${7700000 + i}`;
 
-    // חלוקת קבוצות
+    // חלוקת קבוצות וגלי רישום
     let groupType: GroupType;
     let regDate: Date;
 
-    if (i < 20) {
+    if (i < 130) {
       groupType = GroupType.HighSchoolFullMonth;
-      regDate = initialRegistrationDate;
-    } else if (i < 35) {
+      regDate = i < 75 ? earlyRegistrationDate : initialRegistrationDate;
+    } else if (i < 240) {
       groupType = GroupType.SeminarFullMonth;
-      regDate = initialRegistrationDate;
-    } else if (i < 45) {
+      regDate = i < 180 ? earlyRegistrationDate : initialRegistrationDate;
+    } else if (i < 330) {
       groupType = GroupType.ApartmentPlusPrograms;
-      regDate = initialRegistrationDate;
-    } else if (i < 55) {
+      regDate = i < 280 ? earlyRegistrationDate : initialRegistrationDate;
+    } else if (i < 410) {
       groupType = GroupType.Women;
-      regDate = initialRegistrationDate;
-    } else if (i < 63) {
+      regDate = i < 370 ? earlyRegistrationDate : initialRegistrationDate;
+    } else if (i < 460) {
       // גל רישום לאחר יום כיפור
       groupType = GroupType.HighSchoolPartialAfterYom;
       regDate = lateRegistrationDate;
@@ -191,11 +226,23 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
       regDate = lateRegistrationDate;
     }
 
-    // אישור כניסה - כמעט כולן מאושרות (חוץ מ-2 לאימות)
-    const isApproved = i !== 68 && i !== 69;
+    // אישור כניסה - כמעט כולן מאושרות (חוץ מ-12 לאימות)
+    const isApproved = i < TOTAL_PARTICIPANTS - 12;
+
+    // שיוך פרופיל התנהגותי לצורך מערכת ההמלצות (העדפות שעה, קטגוריה ודייקנות)
+    let persona: Persona;
+    const pMod = i % 20;
+    if (pMod < 5) persona = 'morning_study';
+    else if (pMod < 10) persona = 'farbrengen_evening';
+    else if (pMod < 14) persona = 'celebration_night';
+    else if (pMod < 17) persona = 'all_around_vip';
+    else persona = 'occasional';
+
+    const participantId = new mongoose.Types.ObjectId();
+    participantPersona.set(participantId.toString(), persona);
 
     participantsToInsert.push({
-      _id: new mongoose.Types.ObjectId(),
+      _id: participantId,
       name: firstName,
       family: lastName,
       barcode: barcodeNum.toString(),
@@ -213,67 +260,324 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
   console.log(`   ✅ נוצרו ${participantsToInsert.length} משתתפות עם ברקודים, טלפונים ייחודיים וסוגי קבוצות.\n`);
 
   // --------------------------------------------------------------------------
-  // 3. יצירת אירועי תשרי (Events)
+  // 3. יצירת אירועי תשרי (Events) מגוונים למערכת ההמלצות
   // --------------------------------------------------------------------------
-  console.log('📅 [4/5] יוצר אירועי תשרי (כינוסים, התוועדויות, שמחת בית השואבה, באנקעט)...');
+  console.log('📅 [4/5] יוצר אירועי תשרי מגוונים (שעות שונות, ימים שונים וקטגוריות שונות)...');
 
-  // הגדרת תאריכים יחסיים לזמן הנוכחי
-  const eventsConfig = [
+  const daysOffsetAtTime = (daysOffset: number, hours: number, minutes = 0): Date => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + daysOffset);
+    d.setHours(hours, minutes, 0, 0);
+    return d;
+  };
+
+  type EventCategoryTag =
+    | 'shiur'
+    | 'chassidut'
+    | 'farbrengen'
+    | 'rally'
+    | 'simchat_beit_hashoeva'
+    | 'banquet';
+
+  const eventsConfig: Array<{
+    name: string;
+    date: Date;
+    description: string;
+    isActive: boolean;
+    attendanceRate: number;
+    tag: EventCategoryTag;
+    timeBucket: 'morning_06_12' | 'afternoon_12_17' | 'evening_17_21' | 'night_21_06';
+  }> = [
+    // --- אירועי עבר (28 אירועים על פני חודש) ---
+    {
+      name: 'סדר חסידות בוקר - הכנה לימי הרצון',
+      date: daysOffsetAtTime(-30, 9, 15),
+      description: 'פתיחת לימוד החסידות בחברותות לאורחות המלך',
+      isActive: true,
+      attendanceRate: 0.44,
+      tag: 'chassidut',
+      timeBucket: 'morning_06_12',
+    },
+    {
+      name: 'כינוס קליטה והיכרות - קבוצות חו"ל והארץ',
+      date: daysOffsetAtTime(-29, 18, 0),
+      description: 'כינוס קבלת פנים חם והסבר נהלים לכלל האורחות',
+      isActive: true,
+      attendanceRate: 0.79,
+      tag: 'rally',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'שיעור צהריים - באתי לגני',
+      date: daysOffsetAtTime(-28, 13, 45),
+      description: 'שיעור עיוני במאמר באתי לגני באוהל הלימוד',
+      isActive: true,
+      attendanceRate: 0.47,
+      tag: 'shiur',
+      timeBucket: 'afternoon_12_17',
+    },
+    {
+      name: 'התוועדות ח"י אלול - יום הולדת המאורות הגדולים',
+      date: daysOffsetAtTime(-27, 20, 30),
+      description: 'התוועדות חסידית סוחפת עם ניגונים וסיפורי חסידים',
+      isActive: true,
+      attendanceRate: 0.76,
+      tag: 'farbrengen',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'סדר חסידות בוקר - אהבת ישראל',
+      date: daysOffsetAtTime(-25, 10, 0),
+      description: 'לימוד בוקר בפרק ל"ב בתניא ושיחות הקודש',
+      isActive: true,
+      attendanceRate: 0.42,
+      tag: 'chassidut',
+      timeBucket: 'morning_06_12',
+    },
+    {
+      name: 'התוועדות לילה - כ"ה אלול בריאת העולם',
+      date: daysOffsetAtTime(-24, 21, 30),
+      description: 'התוועדות לילית מרוממת לקראת סיום השנה',
+      isActive: true,
+      attendanceRate: 0.68,
+      tag: 'farbrengen',
+      timeBucket: 'night_21_06',
+    },
+    {
+      name: 'שיעור עיוני - קבלת המלכות',
+      date: daysOffsetAtTime(-23, 15, 0),
+      description: 'שיעור מעמיק בהכנה רוחנית לראש השנה',
+      isActive: true,
+      attendanceRate: 0.51,
+      tag: 'shiur',
+      timeBucket: 'afternoon_12_17',
+    },
+    {
+      name: 'כינוס ענק - שבת סליחות',
+      date: daysOffsetAtTime(-22, 19, 0),
+      description: 'כינוס אחדות והתעוררות מרכזי באולם הגדול',
+      isActive: true,
+      attendanceRate: 0.82,
+      tag: 'rally',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'סדר חסידות בוקר - פתיחת החודש',
+      date: daysOffsetAtTime(-20, 9, 0),
+      description: 'לימוד מאמר חסידות בחברותות באולם הלימודים המרכזי',
+      isActive: true,
+      attendanceRate: 0.48,
+      tag: 'chassidut',
+      timeBucket: 'morning_06_12',
+    },
     {
       name: 'כינוס פתיחה חגיגי - אורחות המלך',
-      date: new Date(now.getTime() - 11 * 24 * 60 * 60 * 1000 + 19 * 3600 * 1000 + 30 * 60 * 1000), // לפני 11 ימים, 19:30
+      date: daysOffsetAtTime(-19, 19, 30),
       description: 'כינוס פתיחה ענק לכל אורחות המלך באהל האירועים עם מופע מולטימדיה',
       isActive: true,
-      attendanceRate: 0.84, // ~84% נוכחות
+      attendanceRate: 0.84,
+      tag: 'rally',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'שיעור עיוני בהלכות החג',
+      date: daysOffsetAtTime(-17, 15, 30),
+      description: 'שיעור מקיף ומרתק בנושא הלכות ומנהגי חודש תשרי',
+      isActive: true,
+      attendanceRate: 0.52,
+      tag: 'shiur',
+      timeBucket: 'afternoon_12_17',
+    },
+    {
+      name: 'התוועדות פתיחה - א\' דסליחות',
+      date: daysOffsetAtTime(-16, 20, 30),
+      description: 'התוועדות חסידית מעוררת לקראת הימים הנוראים עם ניגונים',
+      isActive: true,
+      attendanceRate: 0.72,
+      tag: 'farbrengen',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'סדר חסידות בוקר - הכנה לראש השנה',
+      date: daysOffsetAtTime(-15, 10, 0),
+      description: 'סדר לימוד בוקר במאמרי ראש השנה והעמקת ההתקשרות',
+      isActive: true,
+      attendanceRate: 0.45,
+      tag: 'chassidut',
+      timeBucket: 'morning_06_12',
+    },
+    {
+      name: 'שיעור מיוחד בעבודת התפילה',
+      date: daysOffsetAtTime(-13, 14, 0),
+      description: 'שיעור מעמיק על כוונת התפילה וניגוני רבינו הזקן',
+      isActive: true,
+      attendanceRate: 0.56,
+      tag: 'shiur',
+      timeBucket: 'afternoon_12_17',
     },
     {
       name: 'התוועדות מרכזית - ו\' תשרי',
-      date: new Date(now.getTime() - 8 * 24 * 60 * 60 * 1000 + 20 * 3600 * 1000), // לפני 8 ימים, 20:00
+      date: daysOffsetAtTime(-12, 20, 0),
       description: 'התוועדות שנתית לכבוד יום ההילולא של הרבנית חנה נ"ע',
       isActive: true,
-      attendanceRate: 0.73, // ~73% נוכחות
+      attendanceRate: 0.76,
+      tag: 'farbrengen',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'כינוס התעוררות - עשרת ימי תשובה',
+      date: daysOffsetAtTime(-10, 18, 30),
+      description: 'כינוס אחדות והתעוררות לכלל הקבוצות והתיכונים',
+      isActive: true,
+      attendanceRate: 0.78,
+      tag: 'rally',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'סדר חסידות בוקר - עניינו של יום הכיפורים',
+      date: daysOffsetAtTime(-9, 9, 30),
+      description: 'לימוד שיחות ומאמרים לקראת היום הקדוש',
+      isActive: true,
+      attendanceRate: 0.50,
+      tag: 'chassidut',
+      timeBucket: 'morning_06_12',
     },
     {
       name: 'שיעור עיוני והכנה לקראת יום הקדוש',
-      date: new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000 + 18 * 3600 * 1000 + 30 * 60 * 1000), // לפני 5 ימים, 18:30
+      date: daysOffsetAtTime(-8, 16, 0),
       description: 'סדר ניגונים ושיעור הכנה לקראת יום הכיפורים באולם המרכזי',
       isActive: true,
-      attendanceRate: 0.65, // ~65% נוכחות
+      attendanceRate: 0.64,
+      tag: 'shiur',
+      timeBucket: 'afternoon_12_17',
+    },
+    {
+      name: 'התוועדות מוצאי יום כיפור - שמחת גאולה',
+      date: daysOffsetAtTime(-7, 21, 30),
+      description: 'התוועדות לילה מרוממת בשמחה של מצווה וריקודים',
+      isActive: true,
+      attendanceRate: 0.74,
+      tag: 'farbrengen',
+      timeBucket: 'night_21_06',
+    },
+    {
+      name: 'סדר לימוד בוקר - ארבעת המינים וחג הסוכות',
+      date: daysOffsetAtTime(-5, 10, 30),
+      description: 'שיעור וסדר חברותות על סוד ארבעת המינים ושמחת החג',
+      isActive: true,
+      attendanceRate: 0.49,
+      tag: 'chassidut',
+      timeBucket: 'morning_06_12',
     },
     {
       name: 'שמחת בית השואבה - ליל ראשון',
-      date: new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000 + 21 * 3600 * 1000), // לפני 3 ימים, 21:00
+      date: daysOffsetAtTime(-4, 21, 30),
       description: 'שמחה וריקודים לתוך הלילה בסוכה הגדולה בליווי תזמורת',
       isActive: true,
-      attendanceRate: 0.89, // ~89% נוכחות
+      attendanceRate: 0.86,
+      tag: 'simchat_beit_hashoeva',
+      timeBucket: 'night_21_06',
+    },
+    {
+      name: 'שיעור צהריים - אושפיזין דחג הסוכות',
+      date: daysOffsetAtTime(-3, 13, 30),
+      description: 'שיעור קצר ומרתק על האושפיזין החסידיים באוהל הלימוד',
+      isActive: true,
+      attendanceRate: 0.46,
+      tag: 'shiur',
+      timeBucket: 'afternoon_12_17',
+    },
+    {
+      name: 'התוועדות סוכה מרכזית - שמחה פורצת גדר',
+      date: daysOffsetAtTime(-3, 19, 30),
+      description: 'התוועדות עמוקה ומאחדת בסוכה הגדולה עם אורחות מכל העולם',
+      isActive: true,
+      attendanceRate: 0.71,
+      tag: 'farbrengen',
+      timeBucket: 'evening_17_21',
     },
     {
       name: 'שמחת בית השואבה המרכזית',
-      date: new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000 + 20 * 3600 * 1000 + 30 * 60 * 1000), // לפני יום, 20:30
-      description: 'המעמד המרכזי של שמחת בית השואבה בקינגסטון',
+      date: daysOffsetAtTime(-2, 22, 0),
+      description: 'המעמד המרכזי של שמחת בית השואבה בקינגסטון לתוך הלילה',
       isActive: true,
-      attendanceRate: 0.94, // ~94% נוכחות (שיא!)
+      attendanceRate: 0.91,
+      tag: 'simchat_beit_hashoeva',
+      timeBucket: 'night_21_06',
     },
     {
       name: 'כינוס צבאות השם וההגרלה הגדולה',
-      date: new Date(now.getTime() - 3 * 3600 * 1000), // היום לפני 3 שעות
+      date: daysOffsetAtTime(-1, 17, 30),
       description: 'כינוס מיוחד, הכרזת הפסוקים, סיכומי מבצעים וחלוקת פרסים',
       isActive: true,
-      attendanceRate: 0.77, // ~77% נוכחות
+      attendanceRate: 0.77,
+      tag: 'rally',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'שיעור בוקר מיוחד - הכנה להושענא רבה',
+      date: new Date(now.getTime() - 3 * 3600 * 1000), // לפני 3 שעות
+      description: 'שיעור מרוכז בעניני הושענא רבה ושמיני עצרת',
+      isActive: true,
+      attendanceRate: 0.55,
+      tag: 'shiur',
+      timeBucket: 'morning_06_12',
+    },
+
+    // --- אירועים עתידיים (6 אירועים מגוונים לבדיקת המלצות!) ---
+    {
+      name: 'סדר חסידות בוקר ושיעור מסכם',
+      date: daysOffsetAtTime(1, 10, 0),
+      description: 'סדר לימוד בוקר מיוחד ושיעור חסידות מסכם לחודש תשרי',
+      isActive: true,
+      attendanceRate: 0,
+      tag: 'shiur',
+      timeBucket: 'morning_06_12',
+    },
+    {
+      name: 'שיעור צהריים - צאתכם לשלום',
+      date: daysOffsetAtTime(1, 14, 30),
+      description: 'שיעור הכנה לקראת החזרה הביתה והמשך הפעילות',
+      isActive: true,
+      attendanceRate: 0,
+      tag: 'shiur',
+      timeBucket: 'afternoon_12_17',
+    },
+    {
+      name: 'התוועדות אחדות ונעילת החג',
+      date: daysOffsetAtTime(2, 19, 30),
+      description: 'התוועדות עמוקה והחלטות טובות לקראת היציאה לשליחות השנתית',
+      isActive: true,
+      attendanceRate: 0,
+      tag: 'farbrengen',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'כינוס סיכום מבצעים - אורחות המלך',
+      date: daysOffsetAtTime(3, 17, 30),
+      description: 'כינוס מרכזי וחלוקת פרסי הצטיינות לכל הקבוצות',
+      isActive: true,
+      attendanceRate: 0,
+      tag: 'rally',
+      timeBucket: 'evening_17_21',
+    },
+    {
+      name: 'הקפות שניות ושמחת תורה מרכזית',
+      date: daysOffsetAtTime(3, 21, 30),
+      description: 'ריקודים והקפות שניות בשמחת בית השואבה של שמחת תורה לתוך הלילה',
+      isActive: true,
+      attendanceRate: 0,
+      tag: 'simchat_beit_hashoeva',
+      timeBucket: 'night_21_06',
     },
     {
       name: 'באנקעט סיום תשרי וחלוקת תעודות',
-      date: new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000 + 19 * 3600 * 1000 + 30 * 60 * 1000), // בעוד יומיים (עתידי)
-      description: 'מעמד נעילת החודש השביעי - צאתכם לשלום והחלטות טובות לשנה כולה',
+      date: daysOffsetAtTime(4, 18, 30),
+      description: 'כינוס ובאנקעט נעילת החודש השביעי - צאתכם לשלום והחלטות טובות',
       isActive: true,
-      attendanceRate: 0, // אירוע עתידי - 0 כניסות
-    },
-    {
-      name: 'סדר חסידות מיוחד והתוועדות פרידה',
-      date: new Date(now.getTime() + 4 * 24 * 60 * 60 * 1000 + 10 * 3600 * 1000), // בעוד 4 ימים (עתידי)
-      description: 'סדר לימוד אחרון והתוועדות פרידה קודם הנסיעה לשדה התעופה',
-      isActive: true,
-      attendanceRate: 0, // אירוע עתידי - 0 כניסות
+      attendanceRate: 0,
+      tag: 'banquet',
+      timeBucket: 'evening_17_21',
     },
   ];
 
@@ -286,18 +590,49 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
       isActive: ec.isActive,
     });
     await event.save();
-    createdEvents.push({ ...event.toObject(), attendanceRate: ec.attendanceRate });
+    createdEvents.push({
+      ...event.toObject(),
+      attendanceRate: ec.attendanceRate,
+      tag: ec.tag,
+      timeBucket: ec.timeBucket,
+    });
   }
 
-  console.log(`   ✅ נוצרו ${createdEvents.length} אירועים (6 עבר/הווה, 2 עתידיים).\n`);
+  console.log(`   ✅ נוצרו ${createdEvents.length} אירועים (26 עבר/הווה, 6 עתידיים).\n`);
 
   // --------------------------------------------------------------------------
-  // 4. יצירת כניסות (Entries) עם התפלגות זמנים לפי מודל 5-דקות
+  // 4. יצירת כניסות (Entries) עם התפלגות מותאמת פרסונות וזמנים
   // --------------------------------------------------------------------------
-  console.log('🚪 [5/5] יוצר כניסות (Entries) מדומות עם התפלגות גלי כניסה (Buckets)...');
+  console.log('🚪 [5/5] יוצר כניסות (Entries) מדומות עם דפוסי התנהגות ריאליסטיים...');
+
+  const getPersonaAffinity = (
+    persona: Persona,
+    tag: EventCategoryTag,
+    timeBucket: string
+  ): number => {
+    switch (persona) {
+      case 'morning_study':
+        if (tag === 'shiur' || tag === 'chassidut') return 0.92;
+        if (timeBucket === 'morning_06_12' || timeBucket === 'afternoon_12_17') return 0.78;
+        return 0.35;
+      case 'farbrengen_evening':
+        if (tag === 'farbrengen') return 0.90;
+        if (timeBucket === 'evening_17_21') return 0.75;
+        return 0.40;
+      case 'celebration_night':
+        if (tag === 'simchat_beit_hashoeva' || tag === 'rally') return 0.93;
+        if (timeBucket === 'night_21_06') return 0.80;
+        return 0.30;
+      case 'all_around_vip':
+        return 0.78;
+      case 'occasional':
+      default:
+        return 0.22;
+    }
+  };
 
   const entriesToInsert: any[] = [];
-  const scannerIds = createdScanners.map(s => s._id);
+  const scannerIds = availableScanners.map(s => s._id);
 
   for (const event of createdEvents) {
     if (event.attendanceRate === 0) continue; // אירועים עתידיים ללא כניסות
@@ -309,13 +644,20 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
 
     const targetEnteredCount = Math.round(eligibleParticipants.length * event.attendanceRate);
 
-    // נבחר משתתפות אקראיות לכניסה מתוך הזכאיות
-    const shuffled = [...eligibleParticipants].sort(() => 0.5 - Math.random());
-    const attendees = shuffled.slice(0, targetEnteredCount);
+    // דירוג הסתברותי של זכאיות לפי התאמת הפרסונה לאירוע + רעש אקראי מבוקר (ליצירת שונות טבעית)
+    const weighted = eligibleParticipants.map(p => {
+      const persona = participantPersona.get(p._id.toString()) || 'occasional';
+      const affinity = getPersonaAffinity(persona, event.tag, event.timeBucket);
+      const score = affinity * 0.6 + Math.random() * 0.55;
+      return { participant: p, persona, score };
+    });
+
+    weighted.sort((a, b) => b.score - a.score);
+    const attendees = weighted.slice(0, targetEnteredCount);
 
     // התפלגות כניסה לאורך זמן סביב מועד האירוע (פעמון כניסות כל 5 דקות)
     // חלוקה ל-10 חלונות של 5 דקות: החל מ-30 דקות לפני האירוע ועד 20 דקות אחריו
-    const distributionWeights = [3, 6, 12, 18, 26, 20, 14, 8, 4, 2]; // משקלים להתפלגות
+    const distributionWeights = [3, 6, 12, 18, 26, 20, 14, 8, 4, 2];
     const totalWeight = distributionWeights.reduce((a, b) => a + b, 0);
 
     let attendeeIndex = 0;
@@ -323,19 +665,15 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
       const bucketWeight = distributionWeights[bucketIdx];
       const countInBucket = Math.round((bucketWeight / totalWeight) * targetEnteredCount);
 
-      // זמן הבאקט: (bucketIdx - 6) * 5 דקות יחסית לשעת האירוע
       const bucketOffsetMinutes = (bucketIdx - 6) * 5;
       const bucketBaseTime = new Date(event.date.getTime() + bucketOffsetMinutes * 60 * 1000);
 
       for (let k = 0; k < countInBucket && attendeeIndex < attendees.length; k++) {
-        const participant = attendees[attendeeIndex++];
+        const { participant } = attendees[attendeeIndex++];
         const scannerId = scannerIds[Math.floor(Math.random() * scannerIds.length)];
 
-        // פיזור עדין של שניות בתוך הבאקט של ה-5 דקות
         const randomSeconds = Math.floor(Math.random() * 280);
         const entryTime = new Date(bucketBaseTime.getTime() + randomSeconds * 1000);
-
-        // שיטת כניסה: 85% ברקוד, 15% ידני
         const method = Math.random() < 0.85 ? 'barcode' : 'manual';
 
         entriesToInsert.push({
@@ -352,7 +690,7 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
 
     // אם נשארו עוד כמה עקב עיגול מספרים
     while (attendeeIndex < attendees.length) {
-      const participant = attendees[attendeeIndex++];
+      const { participant } = attendees[attendeeIndex++];
       const scannerId = scannerIds[Math.floor(Math.random() * scannerIds.length)];
       const entryTime = new Date(event.date.getTime() + Math.floor(Math.random() * 15) * 60 * 1000);
       entriesToInsert.push({
@@ -374,13 +712,27 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
 
   console.log(`   ✅ נוצרו ${entriesToInsert.length} כניסות מתועדות ומקושרות.\n`);
 
+  // סנכרון פרופילי המשתתפות מול שירות ההמלצות (Backfill) אם השירות זמין
+  if (process.env.RECOMMENDATION_SERVICE_URL) {
+    console.log('🤖 מסנכרן פרופילי המלצות (Backfill) מול שירות ההמלצות...');
+    try {
+      const backfillRes = await recommendationClient.triggerBackfill();
+      console.log(`   ✅ Backfill הושלם: עודכנו ${backfillRes.participants_updated} משתתפות.\n`);
+    } catch (err: any) {
+      console.warn(
+        `   ⚠️ לא ניתן היה להריץ Backfill אוטומטית (${err?.message || err}). יש להריץ POST /api/recommendations/backfill כשהשירות פעיל.\n`
+      );
+    }
+  }
+
   // --------------------------------------------------------------------------
   // סיכום נתונים עבור דף המטריקות
   // --------------------------------------------------------------------------
+  const totalUsersCount = await UserModel.countDocuments();
   console.log('====================================================');
   console.log('📊 סיכום נתונים למערכת ולדף המטריקות:');
   console.log('====================================================');
-  console.log(`👤 סך הכל משתמשים: ${1 + createdManagers.length + createdScanners.length}`);
+  console.log(`👤 סך הכל משתמשים במערכת: ${totalUsersCount}`);
   console.log(`🎫 סך הכל משתתפות רשומות: ${participantsToInsert.length}`);
   console.log(`📅 סך הכל אירועים: ${createdEvents.length}`);
   console.log(`🚪 סך הכל כניסות בפועל: ${entriesToInsert.length}\n`);

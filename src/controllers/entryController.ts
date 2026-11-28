@@ -86,7 +86,7 @@ export const createEntry = async (req: any, res: Response): Promise<void> => {
           entryTime: new Date()
         } 
       },
-      { upsert: true, new: false } // new: false returns the old document if it existed, or null if it didn't
+      { upsert: true, returnDocument: 'before' } // returnDocument: 'before' returns the old document if it existed, or null if it didn't
     );
 
     if (existingEntry) {
@@ -183,7 +183,7 @@ export const createEntryByBarcode = async (req: any, res: Response): Promise<voi
           entryTime: new Date()
         } 
       },
-      { upsert: true, new: false } // new: false returns the old document if it existed, or null if it didn't
+      { upsert: true, returnDocument: 'before' } // returnDocument: 'before' returns the old document if it existed, or null if it didn't
     );
 
     if (existingEntry) {

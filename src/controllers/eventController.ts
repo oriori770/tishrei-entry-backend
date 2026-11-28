@@ -124,7 +124,7 @@ export const updateEvent = async (req: Request, res: Response): Promise<void> =>
     const event = await EventModel.findByIdAndUpdate(
       id,
       payload,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!event) {

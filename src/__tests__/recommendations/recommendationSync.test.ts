@@ -274,6 +274,38 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
     );
   });
 
+  it('accepts JSON "null" body sent by axios.post(url, null) without SyntaxError', async () => {
+    const eventId = new mongoose.Types.ObjectId().toString();
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => [],
+    } as Response);
+
+    const res = await request(app)
+      .post(`/api/recommendations/events/${eventId}?top_k=10&exclude_checked_in=false`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Content-Type', 'application/json')
+      .send('null');
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data).toEqual([]);
+  });
+
+  it('returns friendly Hebrew 400 error on malformed JSON body', async () => {
+    const eventId = new mongoose.Types.ObjectId().toString();
+
+    const res = await request(app)
+      .post(`/api/recommendations/events/${eventId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Content-Type', 'application/json')
+      .send('{invalid-json');
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('פורמט הנתונים (JSON) שנשלח אינו תקין');
+  });
+
   it('returns 503 when recommendation service is unreachable', async () => {
     const eventId = new mongoose.Types.ObjectId().toString();
     jest.spyOn(global, 'fetch').mockRejectedValue(new Error('ECONNREFUSED'));

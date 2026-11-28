@@ -23,7 +23,19 @@ app.set("trust proxy", 1);
 const PORT = process.env.PORT || 3001;
 
 // Body parsing middleware
-app.use(express.json({ limit: "10mb" }));
+app.use(express.json({ limit: "10mb", strict: false }));
+app.use((req, res, next) => {
+  if (req.body === null) {
+    req.body = {};
+  } else if (req.body !== undefined && typeof req.body !== "object") {
+    res.status(400).json({
+      success: false,
+      error: "גוף הבקשה חייב להיות אובייקט JSON תקין",
+    });
+    return;
+  }
+  next();
+});
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 // Security middleware
@@ -125,6 +137,17 @@ app.use(
     next: express.NextFunction
   ) => {
     console.error("Global error handler:", error);
+
+    if (
+      error?.type === "entity.parse.failed" ||
+      (error instanceof SyntaxError && "body" in error)
+    ) {
+      res.status(400).json({
+        success: false,
+        error: "פורמט הנתונים (JSON) שנשלח אינו תקין",
+      });
+      return;
+    }
 
     res.status(error.status || 500).json({
       success: false,

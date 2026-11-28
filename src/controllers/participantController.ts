@@ -175,7 +175,7 @@ export const updateParticipant = async (req: Request, res: Response): Promise<vo
     const participant = await ParticipantModel.findByIdAndUpdate(
       id,
       req.body,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!participant) {
