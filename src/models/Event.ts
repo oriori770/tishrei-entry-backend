@@ -6,6 +6,10 @@ export interface EventDocument extends Document {
   date: Date;
   description?: string;
   isActive: boolean;
+  group_id?: string;
+  category?: string;
+  time_bucket?: string;
+  categorySource?: 'manual' | 'ai';
   createdAt?: Date;
   updatedAt?: Date;
   formattedDate?: string;
@@ -30,6 +34,22 @@ const eventSchema = new Schema<EventDocument>({
   isActive: {
     type: Boolean,
     default: true
+  },
+  group_id: {
+    type: String,
+    trim: true
+  },
+  category: {
+    type: String,
+    trim: true
+  },
+  time_bucket: {
+    type: String,
+    trim: true
+  },
+  categorySource: {
+    type: String,
+    enum: ['manual', 'ai']
   }
 }, {
   timestamps: true,

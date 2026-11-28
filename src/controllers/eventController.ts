@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { EventModel } from '../models/Event';
 import { ApiResponse, PaginationParams, PaginatedResponse } from '../types';
+import { recommendationClient } from '../services/recommendationClient';
 
 export const getAllEvents = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -76,8 +77,17 @@ export const getEventById = async (req: Request, res: Response): Promise<void> =
 
 export const createEvent = async (req: Request, res: Response): Promise<void> => {
   try {
-    const event = new EventModel(req.body);
+    const payload = { ...req.body };
+    if (payload.category && !payload.categorySource) {
+      payload.categorySource = 'manual';
+    }
+
+    const event = new EventModel(payload);
     await event.save();
+
+    if (!event.category) {
+      void recommendationClient.classifyEvent(event._id.toString(), false);
+    }
 
     res.status(201).json({
       success: true,
@@ -106,9 +116,14 @@ export const createEvent = async (req: Request, res: Response): Promise<void> =>
 export const updateEvent = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
+    const payload = { ...req.body };
+    if (payload.category !== undefined) {
+      payload.categorySource = payload.category ? 'manual' : 'ai';
+    }
+
     const event = await EventModel.findByIdAndUpdate(
       id,
-      req.body,
+      payload,
       { new: true, runValidators: true }
     );
 
@@ -118,6 +133,16 @@ export const updateEvent = async (req: Request, res: Response): Promise<void> =>
         error: 'אירוע לא נמצא'
       });
       return;
+    }
+
+    const metadataChanged =
+      payload.name !== undefined ||
+      payload.description !== undefined ||
+      payload.date !== undefined ||
+      payload.group_id !== undefined;
+
+    if (!event.category || (metadataChanged && event.categorySource !== 'manual')) {
+      void recommendationClient.classifyEvent(event._id.toString(), true);
     }
 
     res.status(200).json({

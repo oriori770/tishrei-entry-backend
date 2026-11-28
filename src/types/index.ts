@@ -51,6 +51,10 @@ export interface Event {
   date: Date;
   description?: string;
   isActive: boolean;
+  group_id?: string;
+  category?: string;
+  time_bucket?: string;
+  categorySource?: 'manual' | 'ai';
   createdAt?: Date;
   updatedAt?: Date;
 }

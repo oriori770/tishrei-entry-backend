@@ -4,7 +4,23 @@ import { ParticipantModel } from '../models/Participant';
 import { EventModel } from '../models/Event';
 import { UserModel } from '../models/User';
 import { ApiResponse, PaginationParams, PaginatedResponse } from '../types';
+import { recommendationClient } from '../services/recommendationClient';
 import mongoose from 'mongoose';
+
+const syncEntryCreated = (
+  populatedEntry: any,
+  participantId: string,
+  eventId: string
+): void => {
+  void recommendationClient.notifyEntryCreated({
+    entry_id: populatedEntry?._id?.toString(),
+    participant_id: participantId,
+    event_id: eventId,
+    entry_time: populatedEntry?.entryTime
+      ? new Date(populatedEntry.entryTime).toISOString()
+      : undefined,
+  });
+};
 
 export const createEntry = async (req: any, res: Response): Promise<void> => {
   try {
@@ -86,6 +102,8 @@ export const createEntry = async (req: any, res: Response): Promise<void> => {
       .populate('participantId')
       .populate('eventId')
       .populate('scannerId', '-password');
+
+    syncEntryCreated(populatedEntry, participant._id.toString(), event._id.toString());
 
     res.status(201).json({
       success: true,
@@ -182,6 +200,8 @@ export const createEntryByBarcode = async (req: any, res: Response): Promise<voi
       .populate('eventId')
       .populate('scannerId', '-password');
 
+    syncEntryCreated(populatedEntry, participant._id.toString(), event._id.toString());
+
     res.status(201).json({
       success: true,
       data: populatedEntry,
@@ -265,6 +285,10 @@ export const getEntryById = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
+    void recommendationClient.notifyParticipantRecompute(
+      entry.participantId.toString()
+    );
+
     res.status(200).json({
       success: true,
       data: entry
@@ -290,6 +314,10 @@ export const deleteEntry = async (req: Request, res: Response): Promise<void> =>
       });
       return;
     }
+
+    void recommendationClient.notifyParticipantRecompute(
+      entry.participantId.toString()
+    );
 
     res.status(200).json({
       success: true,
