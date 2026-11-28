@@ -14,6 +14,42 @@ export interface EventClassifyResult {
   reasoning: string;
 }
 
+export interface CategoryDefinition {
+  key: string;
+  display_name: string;
+  description: string;
+  icon?: string | null;
+  is_active?: boolean;
+}
+
+export interface ParticipantRecommendation {
+  participant_id: string;
+  participant_name: string;
+  phone?: string | null;
+  city?: string | null;
+  group_type?: string | null;
+  score: number;
+  reasoning: string;
+  breakdown: Record<string, unknown>;
+}
+
+export interface BackfillResult {
+  status: string;
+  participants_updated: number;
+}
+
+export class RecommendationServiceError extends Error {
+  status: number;
+  isUnavailable: boolean;
+
+  constructor(message: string, status = 503, isUnavailable = false) {
+    super(message);
+    this.name = 'RecommendationServiceError';
+    this.status = status;
+    this.isUnavailable = isUnavailable;
+  }
+}
+
 class RecommendationClient {
   private getBaseUrl(): string | null {
     const raw = process.env.RECOMMENDATION_SERVICE_URL?.trim();
@@ -33,7 +69,12 @@ class RecommendationClient {
     return Boolean(this.getBaseUrl());
   }
 
-  private buildInternalHeaders(): Record<string, string> {
+  private getDefaultTimeoutMs(): number {
+    const parsed = Number(process.env.RECOMMENDATION_TIMEOUT_MS);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 30000;
+  }
+
+  private buildHeaders(authHeader?: string): Record<string, string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -41,29 +82,57 @@ class RecommendationClient {
     if (secret) {
       headers['X-Service-Secret'] = secret;
     }
+    if (authHeader) {
+      headers['Authorization'] = authHeader;
+    }
     return headers;
   }
 
-  private async postJson<T>(
+  private async requestJson<T>(
+    method: 'GET' | 'POST',
     path: string,
-    body?: unknown,
-    timeoutMs = 5000
-  ): Promise<T | null> {
+    options: { body?: unknown; timeoutMs?: number; authHeader?: string } = {}
+  ): Promise<T> {
     const baseUrl = this.getBaseUrl();
     if (!baseUrl) {
-      return null;
+      throw new RecommendationServiceError(
+        'RECOMMENDATION_SERVICE_URL is not configured',
+        503,
+        true
+      );
     }
 
-    const res = await fetch(`${baseUrl}${path}`, {
-      method: 'POST',
-      headers: this.buildInternalHeaders(),
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const timeoutMs = options.timeoutMs ?? this.getDefaultTimeoutMs();
+    let res: Response;
+    try {
+      res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: this.buildHeaders(options.authHeader),
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error: any) {
+      throw new RecommendationServiceError(
+        error?.message || 'Recommendation service unreachable',
+        503,
+        true
+      );
+    }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Recommendation service HTTP ${res.status}: ${errText}`);
+      let detail = errText;
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed?.detail) detail = String(parsed.detail);
+      } catch {
+        // keep raw text
+      }
+      throw new RecommendationServiceError(
+        detail || `Recommendation service HTTP ${res.status}`,
+        res.status,
+        res.status >= 500
+      );
     }
 
     return (await res.json()) as T;
@@ -74,7 +143,10 @@ class RecommendationClient {
       return;
     }
     try {
-      await this.postJson('/api/profiles/entries', payload, 5000);
+      await this.requestJson('POST', '/api/profiles/entries', {
+        body: payload,
+        timeoutMs: 5000,
+      });
     } catch (error) {
       console.warn('Recommendation sync (notifyEntryCreated) failed:', error);
     }
@@ -85,10 +157,10 @@ class RecommendationClient {
       return;
     }
     try {
-      await this.postJson(
+      await this.requestJson(
+        'POST',
         `/api/profiles/participants/${encodeURIComponent(participantId)}/recompute`,
-        undefined,
-        5000
+        { timeoutMs: 5000 }
       );
     } catch (error) {
       console.warn('Recommendation sync (notifyParticipantRecompute) failed:', error);
@@ -103,15 +175,73 @@ class RecommendationClient {
       return null;
     }
     try {
-      return await this.postJson<EventClassifyResult>(
-        `/api/events/${encodeURIComponent(eventId)}/classify?force=${force}`,
-        undefined,
-        10000
-      );
+      return await this.classifyEventStrict(eventId, force);
     } catch (error) {
       console.warn('Recommendation sync (classifyEvent) failed:', error);
       return null;
     }
+  }
+
+  async classifyEventStrict(
+    eventId: string,
+    force = false
+  ): Promise<EventClassifyResult> {
+    return this.requestJson<EventClassifyResult>(
+      'POST',
+      `/api/events/${encodeURIComponent(eventId)}/classify?force=${force}`,
+      { timeoutMs: 15000 }
+    );
+  }
+
+  async getCategories(groupId = 'default'): Promise<CategoryDefinition[]> {
+    return this.requestJson<CategoryDefinition[]>(
+      'GET',
+      `/api/tenants/${encodeURIComponent(groupId)}/categories`,
+      { timeoutMs: 10000 }
+    );
+  }
+
+  async getEventRecommendations(
+    eventId: string,
+    params: {
+      top_k?: number;
+      group_type?: string;
+      exclude_checked_in?: boolean;
+    } = {},
+    authHeader?: string
+  ): Promise<ParticipantRecommendation[]> {
+    const query = new URLSearchParams();
+    if (params.top_k !== undefined) {
+      query.set('top_k', String(params.top_k));
+    }
+    if (params.group_type) {
+      query.set('group_type', params.group_type);
+    }
+    if (params.exclude_checked_in !== undefined) {
+      query.set('exclude_checked_in', String(params.exclude_checked_in));
+    }
+    const qs = query.toString();
+    const path = `/api/recommendations/events/${encodeURIComponent(eventId)}${qs ? `?${qs}` : ''}`;
+
+    return this.requestJson<ParticipantRecommendation[]>('POST', path, {
+      authHeader,
+      timeoutMs: this.getDefaultTimeoutMs(),
+    });
+  }
+
+  async triggerBackfill(
+    groupId?: string,
+    authHeader?: string
+  ): Promise<BackfillResult> {
+    const qs = groupId ? `?group_id=${encodeURIComponent(groupId)}` : '';
+    return this.requestJson<BackfillResult>(
+      'POST',
+      `/api/profiles/backfill${qs}`,
+      {
+        authHeader,
+        timeoutMs: Math.max(this.getDefaultTimeoutMs(), 60000),
+      }
+    );
   }
 }
 

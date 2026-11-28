@@ -14,6 +14,7 @@ import entryRoutes from "./routes/entries";
 import userRoutes from "./routes/users";
 import logRoutes from "./routes/logs";
 import statisticsRoutes from "./routes/statistics";
+import recommendationRoutes from "./routes/recommendations";
 // Load environment variables
 dotenv.config();
 
@@ -105,6 +106,7 @@ app.use("/api/entries", entryRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/logs", logRoutes);
 app.use("/api/statistics", statisticsRoutes);
+app.use("/api/recommendations", recommendationRoutes);
 
 // 404 handler
 app.use("*", (req, res) => {

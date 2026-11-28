@@ -1,5 +1,6 @@
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import app from '../../index';
 import { EntryModel } from '../../models/Entry';
 import { EventModel } from '../../models/Event';
@@ -168,5 +169,163 @@ describe('Recommendation Service Sync Hooks', () => {
       event_id: 'e1',
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
+  let adminToken: string;
+  let scannerToken: string;
+
+  const prevUrl = process.env.RECOMMENDATION_SERVICE_URL;
+  const prevSecret = process.env.INTERNAL_SERVICE_SECRET;
+
+  beforeEach(async () => {
+    await UserModel.deleteMany({});
+
+    process.env.RECOMMENDATION_SERVICE_URL = 'http://rec-test.local:8001';
+    process.env.INTERNAL_SERVICE_SECRET = 'test-internal-secret';
+
+    const adminUser = await UserModel.create({
+      username: 'proxyadmin',
+      password: 'password123',
+      name: 'Proxy Admin',
+      role: UserRole.Admin,
+      isActive: true,
+    });
+
+    const scannerUser = await UserModel.create({
+      username: 'proxyscanner',
+      password: 'password123',
+      name: 'Proxy Scanner',
+      role: UserRole.Scanner,
+      isActive: true,
+    });
+
+    adminToken = jwt.sign(
+      { userId: adminUser._id, role: adminUser.role },
+      process.env.JWT_SECRET || 'test-secret',
+      { expiresIn: '1h' } as any
+    );
+
+    scannerToken = jwt.sign(
+      { userId: scannerUser._id, role: scannerUser.role },
+      process.env.JWT_SECRET || 'test-secret',
+      { expiresIn: '1h' } as any
+    );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    process.env.RECOMMENDATION_SERVICE_URL = prevUrl;
+    process.env.INTERNAL_SERVICE_SECRET = prevSecret;
+  });
+
+  it('rejects unauthenticated requests with 401 and scanner role with 403', async () => {
+    const eventId = new mongoose.Types.ObjectId().toString();
+
+    const unauth = await request(app).post(`/api/recommendations/events/${eventId}`);
+    expect(unauth.statusCode).toBe(401);
+
+    const forbidden = await request(app)
+      .post(`/api/recommendations/events/${eventId}`)
+      .set('Authorization', `Bearer ${scannerToken}`);
+    expect(forbidden.statusCode).toBe(403);
+  });
+
+  it('returns 400 for invalid eventId without calling recommendation service', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    const res = await request(app)
+      .post('/api/recommendations/events/bad-id')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.success).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('proxies POST /api/recommendations/events/:eventId and forwards query params', async () => {
+    const eventId = new mongoose.Types.ObjectId().toString();
+    const mockRecs = [
+      {
+        participant_id: 'p1',
+        participant_name: 'יעל כהן',
+        score: 92,
+        reasoning: 'השתתפה ב-5 אירועים דומים',
+        breakdown: { category_attendances: 5 },
+      },
+    ];
+
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => mockRecs,
+    } as Response);
+
+    const res = await request(app)
+      .post(`/api/recommendations/events/${eventId}?top_k=15&exclude_checked_in=true`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data).toEqual(mockRecs);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      `http://rec-test.local:8001/api/recommendations/events/${eventId}?top_k=15&exclude_checked_in=true`
+    );
+  });
+
+  it('returns 503 when recommendation service is unreachable', async () => {
+    const eventId = new mongoose.Types.ObjectId().toString();
+    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('ECONNREFUSED'));
+
+    const res = await request(app)
+      .post(`/api/recommendations/events/${eventId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body.success).toBe(false);
+  });
+
+  it('proxies GET /categories, POST /events/:id/classify, and POST /backfill', async () => {
+    const eventId = new mongoose.Types.ObjectId().toString();
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [{ key: 'conference', display_name: 'כנס / מעמד', description: 'כנסים' }],
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          event_id: eventId,
+          category_key: 'conference',
+          time_bucket: 'evening_17_21',
+          confidence: 0.95,
+          reasoning: 'ok',
+        }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'success', participants_updated: 3 }),
+      } as Response);
+
+    const catsRes = await request(app)
+      .get('/api/recommendations/categories')
+      .set('Authorization', `Bearer ${scannerToken}`);
+    expect(catsRes.statusCode).toBe(200);
+    expect(catsRes.body.data[0].key).toBe('conference');
+
+    const classifyRes = await request(app)
+      .post(`/api/recommendations/events/${eventId}/classify?force=true`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(classifyRes.statusCode).toBe(200);
+    expect(classifyRes.body.data.category_key).toBe('conference');
+
+    const backfillRes = await request(app)
+      .post('/api/recommendations/backfill')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(backfillRes.statusCode).toBe(200);
+    expect(backfillRes.body.data.participants_updated).toBe(3);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 });
