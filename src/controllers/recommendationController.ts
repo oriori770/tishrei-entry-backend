@@ -115,6 +115,7 @@ export const getEventRecommendations = async (
       data: recommendations,
     });
   } catch (error) {
+    console.log(error);
     handleRecommendationError(res, error);
   }
 };

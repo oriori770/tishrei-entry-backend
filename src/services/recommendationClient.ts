@@ -189,7 +189,7 @@ class RecommendationClient {
     return this.requestJson<EventClassifyResult>(
       'POST',
       `/api/events/${encodeURIComponent(eventId)}/classify?force=${force}`,
-      { timeoutMs: 15000 }
+      { timeoutMs: 75000 }
     );
   }
 

@@ -1,7 +1,6 @@
 import request from 'supertest';
 import app from '../../index'; // Assuming we exported the app
 import { UserModel } from '../../models/User';
-import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 
 describe('Auth Endpoints', () => {
