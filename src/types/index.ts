@@ -107,4 +107,47 @@ export interface PaginatedResponse<T> {
     total: number;
     totalPages: number;
   };
-} 
+}
+
+// MCP Types
+export type McpScope = 'read' | 'scan' | 'write';
+
+export interface McpTokenInfo {
+  _id: string;
+  userId: string;
+  name: string;
+  tokenPrefix: string;
+  scopes: McpScope[];
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  lastUsedAt: Date | null;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export interface CreateMcpTokenRequest {
+  name: string;
+  scopes?: McpScope[];
+  expiresInDays?: number | null;
+}
+
+export interface CreateMcpTokenResponse {
+  token: string;
+  tokenInfo: McpTokenInfo;
+  mcpConfig: {
+    mcpServers: {
+      'tishrei-entry': {
+        url: string;
+        headers: {
+          Authorization: string;
+        };
+      };
+    };
+  };
+}
+
+export interface McpAuthContext {
+  user: Omit<User, 'password'> & { _id: string };
+  tokenId: string;
+  scopes: McpScope[];
+}

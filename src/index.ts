@@ -15,6 +15,10 @@ import userRoutes from "./routes/users";
 import logRoutes from "./routes/logs";
 import statisticsRoutes from "./routes/statistics";
 import recommendationRoutes from "./routes/recommendations";
+import mcpTokenRoutes from "./routes/mcpTokens";
+import mcpRoutes from "./routes/mcp";
+import wellKnownRoutes from "./routes/wellKnown";
+import oauthRoutes from "./routes/oauth";
 // Load environment variables
 dotenv.config();
 
@@ -58,13 +62,15 @@ app.use(limiter);
 const allowedOrigins = [
   "http://localhost:8080",
   "http://127.0.0.1:8080",
+  "http://localhost:6274",
+  "http://127.0.0.1:6274",
   "https://tishrei-entry-guardian.vercel.app",
 ];
 
 // הגדרת CORS
 const corsOptions = {
   origin: function (origin: string | undefined, callback: any) {
-    if (!origin) return callback(null, true); // בקשות שלא מדפדפן (Postman, curl)
+    if (!origin) return callback(null, true); // בקשות שלא מדפדפן (Postman, curl, MCP clients)
     const isVercelPreview =
       /^https:\/\/tishrei-entry-guardian-.*\.vercel\.app$/.test(origin);
     if (allowedOrigins.includes(origin) || isVercelPreview)
@@ -73,7 +79,16 @@ const corsOptions = {
   },
   credentials: false,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "X-Requested-With",
+    "Accept",
+    "Mcp-Session-Id",
+    "MCP-Protocol-Version",
+    "Last-Event-ID",
+  ],
+  exposedHeaders: ["Mcp-Session-Id"],
   preflightContinue: false, // לא להמשיך ל־route אחרי OPTIONS
   optionsSuccessStatus: 204, // סטטוס נכון ל־preflight
 };
@@ -119,6 +134,10 @@ app.use("/api/users", userRoutes);
 app.use("/api/logs", logRoutes);
 app.use("/api/statistics", statisticsRoutes);
 app.use("/api/recommendations", recommendationRoutes);
+app.use("/api/mcp-tokens", mcpTokenRoutes);
+app.use("/.well-known", wellKnownRoutes);
+app.use("/oauth", oauthRoutes);
+app.use("/mcp", mcpRoutes);
 
 // 404 handler
 app.use("*", (req, res) => {
