@@ -42,9 +42,10 @@ app.use((req, res, next) => {
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 // Security middleware
+// Disable COOP so third-party OAuth popups (e.g. Gemini Desktop App / PWA) keep window.opener intact
 app.use(
   helmet({
-    crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
+    crossOriginOpenerPolicy: false,
   })
 );
 
