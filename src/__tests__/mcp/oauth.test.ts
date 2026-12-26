@@ -392,5 +392,170 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
       expect(badVerifierRes.statusCode).toBe(400);
       expect(badVerifierRes.body.error).toBe('invalid_grant');
     });
+
+    it('persists optional expiresInDays, enforces expiry on /mcp and refresh, and rejects invalid values', async () => {
+      const regRes = await request(app)
+        .post('/oauth/register')
+        .send({
+          client_name: 'Google Gemini Expiring',
+          redirect_uris: [geminiRedirectUri],
+        });
+      const { client_id: clientId } = regRes.body;
+
+      const pkce = createPkcePair();
+      const authRes = await request(app)
+        .get('/oauth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: clientId,
+          redirect_uri: geminiRedirectUri,
+          code_challenge: pkce.codeChallenge,
+          code_challenge_method: 'S256',
+          scope: 'read',
+        });
+      const requestId = new URL(authRes.headers.location).searchParams.get('request_id');
+
+      // Invalid expiresInDays values are rejected with 400 without consuming request
+      for (const badValue of [0, -1, 9999]) {
+        const badExpiryRes = await request(app)
+          .post('/oauth/authorize/decision')
+          .set('Authorization', `Bearer ${scannerJwt}`)
+          .send({ requestId, approved: true, scopes: ['read'], expiresInDays: badValue });
+        expect(badExpiryRes.statusCode).toBe(400);
+      }
+
+      // Valid expiresInDays: 30 persists on OAuthToken and shows in /oauth/connections
+      const beforeMs = Date.now();
+      const approveRes = await request(app)
+        .post('/oauth/authorize/decision')
+        .set('Authorization', `Bearer ${scannerJwt}`)
+        .send({ requestId, approved: true, scopes: ['read'], expiresInDays: 30 });
+      expect(approveRes.statusCode).toBe(200);
+      const authCode = new URL(approveRes.body.data.redirectUrl).searchParams.get('code');
+
+      const tokenRes = await request(app)
+        .post('/oauth/token')
+        .type('form')
+        .send({
+          grant_type: 'authorization_code',
+          code: authCode,
+          redirect_uri: geminiRedirectUri,
+          client_id: clientId,
+          code_verifier: pkce.codeVerifier,
+        });
+      expect(tokenRes.statusCode).toBe(200);
+
+      const { access_token: accessToken, refresh_token: refreshToken } = tokenRes.body;
+
+      const connRes = await request(app)
+        .get('/oauth/connections')
+        .set('Authorization', `Bearer ${scannerJwt}`);
+      expect(connRes.statusCode).toBe(200);
+      expect(connRes.body.data).toHaveLength(1);
+      expect(connRes.body.data[0].refreshExpiresAt).toBeTruthy();
+
+      const expMs = new Date(connRes.body.data[0].refreshExpiresAt).getTime();
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      expect(expMs).toBeGreaterThanOrEqual(beforeMs + thirtyDaysMs - 5000);
+      expect(expMs).toBeLessThanOrEqual(Date.now() + thirtyDaysMs + 5000);
+
+      // Force refreshExpiresAt into the past -> both /mcp and refresh_token reject it
+      await OAuthTokenModel.findByIdAndUpdate(connRes.body.data[0]._id, {
+        refreshExpiresAt: new Date(Date.now() - 10_000),
+      });
+
+      const expiredMcpRes = await request(app)
+        .post('/mcp')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .set('Accept', 'application/json, text/event-stream')
+        .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(expiredMcpRes.statusCode).toBe(401);
+
+      const expiredRefreshRes = await request(app)
+        .post('/oauth/token')
+        .type('form')
+        .send({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: clientId,
+        });
+      expect(expiredRefreshRes.statusCode).toBe(400);
+      expect(expiredRefreshRes.body.error).toBe('invalid_grant');
+    });
+
+    it('allows owner to delete an OAuth connection and blocks another scanner', async () => {
+      const otherScanner = await UserModel.create({
+        username: 'oauthscanner2',
+        password: 'password123',
+        name: 'סורק אחר',
+        role: UserRole.Scanner,
+        isActive: true,
+      });
+      const otherScannerJwt = signJwt(otherScanner);
+
+      const regRes = await request(app)
+        .post('/oauth/register')
+        .send({
+          client_name: 'Disconnect Test Client',
+          redirect_uris: [geminiRedirectUri],
+        });
+      const { client_id: clientId } = regRes.body;
+
+      const pkce = createPkcePair();
+      const authRes = await request(app)
+        .get('/oauth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: clientId,
+          redirect_uri: geminiRedirectUri,
+          code_challenge: pkce.codeChallenge,
+          code_challenge_method: 'S256',
+          scope: 'read',
+        });
+      const requestId = new URL(authRes.headers.location).searchParams.get('request_id');
+
+      const approveRes = await request(app)
+        .post('/oauth/authorize/decision')
+        .set('Authorization', `Bearer ${scannerJwt}`)
+        .send({ requestId, approved: true, scopes: ['read'] });
+      const authCode = new URL(approveRes.body.data.redirectUrl).searchParams.get('code');
+
+      const tokenRes = await request(app)
+        .post('/oauth/token')
+        .type('form')
+        .send({
+          grant_type: 'authorization_code',
+          code: authCode,
+          redirect_uri: geminiRedirectUri,
+          client_id: clientId,
+          code_verifier: pkce.codeVerifier,
+        });
+      const { access_token: accessToken } = tokenRes.body;
+
+      const connRes = await request(app)
+        .get('/oauth/connections')
+        .set('Authorization', `Bearer ${scannerJwt}`);
+      const connId = connRes.body.data[0]._id;
+
+      // Another scanner is blocked with 403
+      const forbiddenDel = await request(app)
+        .delete(`/oauth/connections/${connId}`)
+        .set('Authorization', `Bearer ${otherScannerJwt}`);
+      expect(forbiddenDel.statusCode).toBe(403);
+
+      // Owner disconnects successfully
+      const okDel = await request(app)
+        .delete(`/oauth/connections/${connId}`)
+        .set('Authorization', `Bearer ${scannerJwt}`);
+      expect(okDel.statusCode).toBe(200);
+
+      // Token no longer works on /mcp
+      const afterDelMcp = await request(app)
+        .post('/mcp')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .set('Accept', 'application/json, text/event-stream')
+        .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(afterDelMcp.statusCode).toBe(401);
+    });
   });
 });

@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
-import { MCP_TOKEN_PREFIX, McpTokenModel, hashMcpToken } from '../models/McpToken';
 import {
   OAUTH_ACCESS_TOKEN_PREFIX,
   OAuthTokenModel,
@@ -75,49 +74,7 @@ export const authenticateMcpToken = async (
       return;
     }
 
-    // 1. Personal Access Token (PAT) flow: teb_mcp_...
-    if (rawToken.startsWith(MCP_TOKEN_PREFIX)) {
-      const tokenHash = hashMcpToken(rawToken);
-      const tokenDoc = await McpTokenModel.findOne({ tokenHash });
-
-      if (!tokenDoc) {
-        sendUnauthorized(req, res, 'טוקן MCP לא תקין');
-        return;
-      }
-
-      if (tokenDoc.revokedAt) {
-        sendUnauthorized(req, res, 'טוקן MCP בוטל');
-        return;
-      }
-
-      if (tokenDoc.expiresAt && tokenDoc.expiresAt.getTime() <= Date.now()) {
-        sendUnauthorized(req, res, 'טוקן MCP פג תוקף');
-        return;
-      }
-
-      const now = new Date();
-      const shouldUpdateLastUsed =
-        !tokenDoc.lastUsedAt || now.getTime() - tokenDoc.lastUsedAt.getTime() > 60_000;
-
-      if (shouldUpdateLastUsed) {
-        await McpTokenModel.updateOne(
-          { _id: tokenDoc._id },
-          { $set: { lastUsedAt: now } }
-        );
-      }
-
-      const ok = await resolveAuthenticatedUser(
-        req,
-        res,
-        tokenDoc.userId,
-        tokenDoc._id.toString(),
-        tokenDoc.scopes
-      );
-      if (ok) next();
-      return;
-    }
-
-    // 2. OAuth 2.1 Access Token flow (Gemini, Claude.ai, ChatGPT, etc.): teb_oa_...
+    // OAuth 2.1 Access Token flow (Gemini, Claude.ai, ChatGPT, etc.): teb_oa_...
     if (rawToken.startsWith(OAUTH_ACCESS_TOKEN_PREFIX)) {
       const accessTokenHash = hashOAuthValue(rawToken);
       const oauthTokenDoc = await OAuthTokenModel.findOne({ accessTokenHash });
@@ -132,7 +89,11 @@ export const authenticateMcpToken = async (
         return;
       }
 
-      if (oauthTokenDoc.accessExpiresAt.getTime() <= Date.now()) {
+      if (
+        oauthTokenDoc.accessExpiresAt.getTime() <= Date.now() ||
+        (oauthTokenDoc.refreshExpiresAt &&
+          oauthTokenDoc.refreshExpiresAt.getTime() <= Date.now())
+      ) {
         sendUnauthorized(req, res, 'טוקן OAuth פג תוקף');
         return;
       }

@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
-import { ALL_MCP_SCOPES, getAllowedScopesForRole } from '../models/McpToken';
 import {
+  ALL_MCP_SCOPES,
   OAUTH_ACCESS_TOKEN_PREFIX,
   OAUTH_CLIENT_ID_PREFIX,
   OAUTH_CLIENT_SECRET_PREFIX,
@@ -13,6 +13,7 @@ import {
   OAuthTokenModel,
   TokenEndpointAuthMethod,
   generateOAuthSecret,
+  getAllowedScopesForRole,
   hashOAuthValue,
   timingSafeHashEqual,
   verifyPkceS256,
@@ -379,15 +380,16 @@ export const submitAuthorizeDecision = async (
       return;
     }
 
-    const { requestId, approved, scopes } = req.body || {};
+    const { requestId, approved, scopes, expiresInDays } = req.body || {};
     if (!requestId || typeof requestId !== 'string') {
       res.status(400).json({ success: false, error: 'חסר מזהה בקשת הרשאה' });
       return;
     }
 
-    // Validate scopes before consuming request when approved
+    // Validate scopes and expiration before consuming request when approved
     const allowedScopes = getAllowedScopesForRole(user.role as UserRole);
     let finalScopes: McpScope[] = ['read'];
+    let tokenExpiresAt: Date | null = null;
     if (approved) {
       if (Array.isArray(scopes) && scopes.length > 0) {
         const uniqueScopes = Array.from(new Set(scopes)) as McpScope[];
@@ -405,6 +407,22 @@ export const submitAuthorizeDecision = async (
           return;
         }
         finalScopes = uniqueScopes;
+      }
+
+      if (expiresInDays !== undefined && expiresInDays !== null) {
+        if (
+          typeof expiresInDays !== 'number' ||
+          !Number.isFinite(expiresInDays) ||
+          expiresInDays <= 0 ||
+          expiresInDays > 3650
+        ) {
+          res.status(400).json({
+            success: false,
+            error: 'תוקף הטוקן בימים חייב להיות מספר חיובי (או ריק עבור טוקן ללא תפוגה)',
+          });
+          return;
+        }
+        tokenExpiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
       }
     }
 
@@ -462,6 +480,7 @@ export const submitAuthorizeDecision = async (
       codeChallengeMethod: authReq.codeChallengeMethod,
       scopes: finalScopes,
       resource: authReq.resource,
+      tokenExpiresAt,
       expiresAt: new Date(Date.now() + AUTH_CODE_TTL_MS),
     });
 
@@ -558,6 +577,19 @@ export const token = async (req: Request, res: Response): Promise<void> => {
         return;
       }
 
+      const refreshExpiresAt = authCode.tokenExpiresAt ?? null;
+      if (refreshExpiresAt && refreshExpiresAt.getTime() <= Date.now()) {
+        sendOAuthError(res, 400, 'invalid_grant', 'Token expiration already passed');
+        return;
+      }
+
+      const nowMs = Date.now();
+      const defaultAccessExpMs = nowMs + ACCESS_TOKEN_TTL_SECONDS * 1000;
+      const effectiveAccessExpMs = refreshExpiresAt
+        ? Math.min(defaultAccessExpMs, refreshExpiresAt.getTime())
+        : defaultAccessExpMs;
+      const expiresIn = Math.max(1, Math.floor((effectiveAccessExpMs - nowMs) / 1000));
+
       const rawAccessToken = generateOAuthSecret(OAUTH_ACCESS_TOKEN_PREFIX, 32);
       const rawRefreshToken = generateOAuthSecret(OAUTH_REFRESH_TOKEN_PREFIX, 32);
 
@@ -568,14 +600,14 @@ export const token = async (req: Request, res: Response): Promise<void> => {
         accessTokenHash: hashOAuthValue(rawAccessToken),
         refreshTokenHash: hashOAuthValue(rawRefreshToken),
         scopes: authCode.scopes,
-        accessExpiresAt: new Date(Date.now() + ACCESS_TOKEN_TTL_SECONDS * 1000),
-        refreshExpiresAt: null, // Non-expiring refresh token until revoked
+        accessExpiresAt: new Date(effectiveAccessExpMs),
+        refreshExpiresAt,
       });
 
       res.status(200).json({
         access_token: rawAccessToken,
         token_type: 'Bearer',
-        expires_in: ACCESS_TOKEN_TTL_SECONDS,
+        expires_in: expiresIn,
         refresh_token: rawRefreshToken,
         scope: authCode.scopes.join(' '),
       });
@@ -614,15 +646,22 @@ export const token = async (req: Request, res: Response): Promise<void> => {
       }
 
       // Issue a fresh access_token while preserving the same refresh_token (expected by Gemini)
+      const nowMs = Date.now();
+      const defaultAccessExpMs = nowMs + ACCESS_TOKEN_TTL_SECONDS * 1000;
+      const effectiveAccessExpMs = tokenDoc.refreshExpiresAt
+        ? Math.min(defaultAccessExpMs, tokenDoc.refreshExpiresAt.getTime())
+        : defaultAccessExpMs;
+      const expiresIn = Math.max(1, Math.floor((effectiveAccessExpMs - nowMs) / 1000));
+
       const newAccessToken = generateOAuthSecret(OAUTH_ACCESS_TOKEN_PREFIX, 32);
       tokenDoc.accessTokenHash = hashOAuthValue(newAccessToken);
-      tokenDoc.accessExpiresAt = new Date(Date.now() + ACCESS_TOKEN_TTL_SECONDS * 1000);
+      tokenDoc.accessExpiresAt = new Date(effectiveAccessExpMs);
       await tokenDoc.save();
 
       res.status(200).json({
         access_token: newAccessToken,
         token_type: 'Bearer',
-        expires_in: ACCESS_TOKEN_TTL_SECONDS,
+        expires_in: expiresIn,
         refresh_token: rawRefreshToken,
         scope: tokenDoc.scopes.join(' '),
       });

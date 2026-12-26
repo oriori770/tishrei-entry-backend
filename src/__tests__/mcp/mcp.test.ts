@@ -1,19 +1,17 @@
 import request from 'supertest';
-import jwt from 'jsonwebtoken';
 import app from '../../index';
 import { UserModel } from '../../models/User';
 import { ParticipantModel } from '../../models/Participant';
 import { EventModel } from '../../models/Event';
 import { EntryModel } from '../../models/Entry';
-import { McpTokenModel, MCP_TOKEN_PREFIX } from '../../models/McpToken';
-import { GroupType, UserRole } from '../../types';
-
-const signJwt = (user: any): string =>
-  jwt.sign(
-    { userId: user._id, role: user.role },
-    process.env.JWT_SECRET || 'test-secret',
-    { expiresIn: '1h' } as any
-  );
+import {
+  OAUTH_ACCESS_TOKEN_PREFIX,
+  OAUTH_REFRESH_TOKEN_PREFIX,
+  OAuthTokenModel,
+  generateOAuthSecret,
+  hashOAuthValue,
+} from '../../models/OAuth';
+import { GroupType, McpScope, UserRole } from '../../types';
 
 const mcpRequest = (mcpToken: string, body: Record<string, any>) =>
   request(app)
@@ -23,28 +21,44 @@ const mcpRequest = (mcpToken: string, body: Record<string, any>) =>
     .set('Content-Type', 'application/json')
     .send(body);
 
-describe('MCP Token Management & /mcp Endpoint', () => {
-  let adminUser: any;
+const createOAuthToken = async (
+  userId: any,
+  options: {
+    scopes?: McpScope[];
+    accessExpiresAt?: Date;
+    refreshExpiresAt?: Date | null;
+    revokedAt?: Date | null;
+  } = {}
+) => {
+  const rawAccessToken = generateOAuthSecret(OAUTH_ACCESS_TOKEN_PREFIX, 32);
+  const rawRefreshToken = generateOAuthSecret(OAUTH_REFRESH_TOKEN_PREFIX, 32);
+
+  const tokenDoc = await OAuthTokenModel.create({
+    userId,
+    clientId: 'teb_client_test',
+    clientName: 'Google Gemini Test',
+    accessTokenHash: hashOAuthValue(rawAccessToken),
+    refreshTokenHash: hashOAuthValue(rawRefreshToken),
+    scopes: options.scopes ?? ['read'],
+    accessExpiresAt:
+      options.accessExpiresAt ?? new Date(Date.now() + 60 * 60 * 1000),
+    refreshExpiresAt:
+      options.refreshExpiresAt !== undefined ? options.refreshExpiresAt : null,
+    revokedAt: options.revokedAt ?? null,
+  });
+
+  return { rawAccessToken, rawRefreshToken, tokenDoc };
+};
+
+describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
   let scannerUser: any;
-  let secondScanner: any;
-  let adminJwt: string;
-  let scannerJwt: string;
-  let secondScannerJwt: string;
 
   beforeEach(async () => {
-    await McpTokenModel.deleteMany({});
+    await OAuthTokenModel.deleteMany({});
     await EntryModel.deleteMany({});
     await ParticipantModel.deleteMany({});
     await EventModel.deleteMany({});
     await UserModel.deleteMany({});
-
-    adminUser = await UserModel.create({
-      username: 'mcpadmin',
-      password: 'password123',
-      name: 'מנהל מערכת',
-      role: UserRole.Admin,
-      isActive: true,
-    });
 
     scannerUser = await UserModel.create({
       username: 'mcpscanner',
@@ -52,110 +66,6 @@ describe('MCP Token Management & /mcp Endpoint', () => {
       name: 'סורק ראשי',
       role: UserRole.Scanner,
       isActive: true,
-    });
-
-    secondScanner = await UserModel.create({
-      username: 'mcpscanner2',
-      password: 'password123',
-      name: 'סורק שני',
-      role: UserRole.Scanner,
-      isActive: true,
-    });
-
-    adminJwt = signJwt(adminUser);
-    scannerJwt = signJwt(scannerUser);
-    secondScannerJwt = signJwt(secondScanner);
-  });
-
-  describe('/api/mcp-tokens', () => {
-    it('allows a scanner to create a non-expiring read token and returns ready-to-use JSON config', async () => {
-      const res = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Cursor Scanner' });
-
-      expect(res.statusCode).toBe(201);
-      expect(res.body.success).toBe(true);
-      expect(res.body.data.token).toMatch(new RegExp(`^${MCP_TOKEN_PREFIX}[a-f0-9]{64}$`));
-      expect(res.body.data.tokenInfo.name).toBe('Cursor Scanner');
-      expect(res.body.data.tokenInfo.scopes).toEqual(['read']);
-      expect(res.body.data.tokenInfo.expiresAt).toBeNull();
-      expect(res.body.data.tokenInfo.revokedAt).toBeNull();
-      expect(res.body.data.mcpConfig.mcpServers['tishrei-entry'].headers.Authorization).toBe(
-        `Bearer ${res.body.data.token}`
-      );
-
-      // Verify raw token is NOT stored in DB, only SHA-256 hash
-      const storedDoc = await McpTokenModel.findById(res.body.data.tokenInfo._id).select(
-        '+tokenHash'
-      );
-      expect(storedDoc).not.toBeNull();
-      expect(storedDoc!.tokenHash).not.toBe(res.body.data.token);
-      expect(storedDoc!.tokenHash).toHaveLength(64);
-    });
-
-    it('prevents a scanner from requesting write scope', async () => {
-      const res = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Forbidden Token', scopes: ['read', 'write'] });
-
-      expect(res.statusCode).toBe(403);
-      expect(res.body.success).toBe(false);
-    });
-
-    it('allows an admin to create a token with write scope and optional expiration', async () => {
-      const res = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${adminJwt}`)
-        .send({ name: 'Admin Agent', scopes: ['read', 'write'], expiresInDays: 30 });
-
-      expect(res.statusCode).toBe(201);
-      expect(res.body.data.tokenInfo.scopes).toEqual(['read', 'write']);
-      expect(res.body.data.tokenInfo.expiresAt).not.toBeNull();
-    });
-
-    it('lists only active user tokens without exposing tokenHash', async () => {
-      await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Scanner Token 1' });
-
-      await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${adminJwt}`)
-        .send({ name: 'Admin Token 1' });
-
-      const listRes = await request(app)
-        .get('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`);
-
-      expect(listRes.statusCode).toBe(200);
-      expect(listRes.body.data).toHaveLength(1);
-      expect(listRes.body.data[0].name).toBe('Scanner Token 1');
-      expect(listRes.body.data[0].tokenHash).toBeUndefined();
-    });
-
-    it('allows owner or admin to revoke a token, but blocks another scanner', async () => {
-      const createRes = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Revocable Token' });
-
-      const tokenId = createRes.body.data.tokenInfo._id;
-
-      // Another scanner cannot revoke it
-      const forbiddenRes = await request(app)
-        .delete(`/api/mcp-tokens/${tokenId}`)
-        .set('Authorization', `Bearer ${secondScannerJwt}`);
-      expect(forbiddenRes.statusCode).toBe(403);
-
-      // Owner can revoke it
-      const revokeRes = await request(app)
-        .delete(`/api/mcp-tokens/${tokenId}`)
-        .set('Authorization', `Bearer ${scannerJwt}`);
-      expect(revokeRes.statusCode).toBe(200);
-      expect(revokeRes.body.data.revokedAt).not.toBeNull();
     });
   });
 
@@ -170,64 +80,77 @@ describe('MCP Token Management & /mcp Endpoint', () => {
       expect(res.headers['www-authenticate']).toContain('Bearer');
     });
 
-    it('rejects revoked, expired, and inactive-user tokens', async () => {
-      const createRes = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Lifecycle Token' });
+    it('rejects non-OAuth bearer tokens (e.g. legacy PAT format)', async () => {
+      const res = await mcpRequest('teb_mcp_' + 'a'.repeat(64), {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/list',
+      });
 
-      const rawToken = createRes.body.data.token;
-      const tokenId = createRes.body.data.tokenInfo._id;
+      expect(res.statusCode).toBe(401);
+      expect(res.headers['www-authenticate']).toContain('Bearer');
+    });
+
+    it('rejects inactive user, expired accessExpiresAt, expired refreshExpiresAt, and revoked tokens', async () => {
+      const { rawAccessToken, tokenDoc } = await createOAuthToken(scannerUser._id);
 
       // 1. Deactivate user -> rejected
       await UserModel.findByIdAndUpdate(scannerUser._id, { isActive: false });
-      const inactiveRes = await mcpRequest(rawToken, {
+      const inactiveRes = await mcpRequest(rawAccessToken, {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/list',
       });
       expect(inactiveRes.statusCode).toBe(401);
 
-      // Re-activate user, expire token -> rejected
+      // 2. Re-activate user, expire accessExpiresAt -> rejected
       await UserModel.findByIdAndUpdate(scannerUser._id, { isActive: true });
-      await McpTokenModel.findByIdAndUpdate(tokenId, {
-        expiresAt: new Date(Date.now() - 10_000),
+      await OAuthTokenModel.findByIdAndUpdate(tokenDoc._id, {
+        accessExpiresAt: new Date(Date.now() - 10_000),
       });
-      const expiredRes = await mcpRequest(rawToken, {
+      const expiredAccessRes = await mcpRequest(rawAccessToken, {
         jsonrpc: '2.0',
         id: 2,
         method: 'tools/list',
       });
-      expect(expiredRes.statusCode).toBe(401);
+      expect(expiredAccessRes.statusCode).toBe(401);
 
-      // Remove expiration, revoke token -> rejected
-      await McpTokenModel.findByIdAndUpdate(tokenId, {
-        expiresAt: null,
-        revokedAt: new Date(),
+      // 3. Valid accessExpiresAt, expired refreshExpiresAt -> rejected
+      await OAuthTokenModel.findByIdAndUpdate(tokenDoc._id, {
+        accessExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        refreshExpiresAt: new Date(Date.now() - 10_000),
       });
-      const revokedRes = await mcpRequest(rawToken, {
+      const expiredRefreshRes = await mcpRequest(rawAccessToken, {
         jsonrpc: '2.0',
         id: 3,
+        method: 'tools/list',
+      });
+      expect(expiredRefreshRes.statusCode).toBe(401);
+
+      // 4. Remove expiration, revoke token -> rejected
+      await OAuthTokenModel.findByIdAndUpdate(tokenDoc._id, {
+        refreshExpiresAt: null,
+        revokedAt: new Date(),
+      });
+      const revokedRes = await mcpRequest(rawAccessToken, {
+        jsonrpc: '2.0',
+        id: 4,
         method: 'tools/list',
       });
       expect(revokedRes.statusCode).toBe(401);
     });
 
     it('returns 405 on GET /mcp and DELETE /mcp in stateless mode', async () => {
-      const createRes = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Scanner Token' });
-      const rawToken = createRes.body.data.token;
+      const { rawAccessToken } = await createOAuthToken(scannerUser._id);
 
       const getRes = await request(app)
         .get('/mcp')
-        .set('Authorization', `Bearer ${rawToken}`);
+        .set('Authorization', `Bearer ${rawAccessToken}`);
       expect(getRes.statusCode).toBe(405);
 
       const delRes = await request(app)
         .delete('/mcp')
-        .set('Authorization', `Bearer ${rawToken}`);
+        .set('Authorization', `Bearer ${rawAccessToken}`);
       expect(delRes.statusCode).toBe(405);
     });
   });
@@ -235,14 +158,10 @@ describe('MCP Token Management & /mcp Endpoint', () => {
   describe('/mcp protocol & get_event_attendees tool', () => {
     let scannerMcpToken: string;
     let event1: any;
-    let event2: any;
 
     beforeEach(async () => {
-      const createRes = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Scanner MCP Agent' });
-      scannerMcpToken = createRes.body.data.token;
+      const created = await createOAuthToken(scannerUser._id, { scopes: ['read'] });
+      scannerMcpToken = created.rawAccessToken;
 
       event1 = await EventModel.create({
         name: 'התוועדות פתיחה',
@@ -251,7 +170,7 @@ describe('MCP Token Management & /mcp Endpoint', () => {
         isActive: true,
       });
 
-      event2 = await EventModel.create({
+      await EventModel.create({
         name: 'שיעור בוקר',
         date: new Date('2026-09-21T08:00:00Z'),
         isActive: true,
@@ -321,12 +240,11 @@ describe('MCP Token Management & /mcp Endpoint', () => {
     });
 
     it('hides get_event_attendees when token does not have read scope', async () => {
-      const scanOnlyRes = await request(app)
-        .post('/api/mcp-tokens')
-        .set('Authorization', `Bearer ${scannerJwt}`)
-        .send({ name: 'Scan Only Token', scopes: ['scan'] });
+      const { rawAccessToken: scanOnlyToken } = await createOAuthToken(scannerUser._id, {
+        scopes: ['scan'],
+      });
 
-      const listRes = await mcpRequest(scanOnlyRes.body.data.token, {
+      const listRes = await mcpRequest(scanOnlyToken, {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/list',

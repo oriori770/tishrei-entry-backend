@@ -1,7 +1,15 @@
 import crypto from 'crypto';
 import mongoose, { Schema, Document } from 'mongoose';
-import { McpScope } from '../types';
-import { ALL_MCP_SCOPES } from './McpToken';
+import { McpScope, UserRole } from '../types';
+
+export const ALL_MCP_SCOPES: McpScope[] = ['read', 'scan', 'write'];
+
+export const getAllowedScopesForRole = (role: UserRole): McpScope[] => {
+  if (role === UserRole.SuperAdmin || role === UserRole.Admin) {
+    return ['read', 'scan', 'write'];
+  }
+  return ['read', 'scan'];
+};
 
 export const OAUTH_CLIENT_ID_PREFIX = 'teb_client_';
 export const OAUTH_CLIENT_SECRET_PREFIX = 'teb_secret_';
@@ -179,6 +187,7 @@ export interface OAuthAuthCodeDocument extends Document {
   codeChallengeMethod: 'S256';
   scopes: McpScope[];
   resource?: string;
+  tokenExpiresAt: Date | null;
   expiresAt: Date;
   usedAt: Date | null;
   createdAt: Date;
@@ -221,6 +230,10 @@ const oauthAuthCodeSchema = new Schema<OAuthAuthCodeDocument>(
     },
     resource: {
       type: String,
+    },
+    tokenExpiresAt: {
+      type: Date,
+      default: null,
     },
     expiresAt: {
       type: Date,
