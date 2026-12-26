@@ -127,19 +127,10 @@ const corsOptionsDelegate: cors.CorsOptionsDelegate<express.Request> = (
   }
 
   if (req.path === "/api/auth/google-redirect") {
-    const allowedOrigins = getAllowedOrigins();
+    // Google Identity Services redirect form POST can send Origin: https://accounts.google.com or Origin: "null".
+    // Endpoint is protected by g_csrf_token double-submit cookie verification and Google ID token signature verification.
     callback(null, {
-      origin: function (origin: string | undefined, originCallback: any) {
-        if (!origin || origin === "https://accounts.google.com") {
-          return originCallback(null, true);
-        }
-        const isVercelPreview =
-          /^https:\/\/tishrei-entry-guardian-.*\.vercel\.app$/.test(origin);
-        if (allowedOrigins.includes(origin) || isVercelPreview) {
-          return originCallback(null, true);
-        }
-        return originCallback(new Error("Not allowed by CORS"));
-      },
+      origin: "*",
       credentials: false,
       methods: ["POST", "OPTIONS"],
       allowedHeaders: ["Content-Type"],

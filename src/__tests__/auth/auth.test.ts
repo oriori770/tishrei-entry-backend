@@ -144,6 +144,19 @@ describe('Auth Endpoints', () => {
       expect(mismatchUrl.searchParams.get('google_error')).toContain('אימות האבטחה');
     });
 
+    it('allows Origin: null sent by Chrome on cross-site Google form POST redirects', async () => {
+      const res = await request(app)
+        .post('/api/auth/google-redirect')
+        .set('Origin', 'null')
+        .type('form')
+        .send({ credential: 'fake-id-token' });
+
+      expect(res.statusCode).toBe(302);
+      const redirectUrl = new URL(res.headers.location);
+      expect(redirectUrl.pathname).toBe('/login');
+      expect(redirectUrl.searchParams.get('google_error')).toContain('אימות האבטחה');
+    });
+
     it('accepts accounts.google.com Origin, issues a single-use google_code, and exchanges it once', async () => {
       const user = await UserModel.create({
         ...validUser,
