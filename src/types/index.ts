@@ -107,4 +107,13 @@ export interface PaginatedResponse<T> {
     total: number;
     totalPages: number;
   };
-} 
+}
+
+// MCP Types
+export type McpScope = 'read' | 'scan' | 'write';
+
+export interface McpAuthContext {
+  user: Omit<User, 'password'> & { _id: string };
+  tokenId: string;
+  scopes: McpScope[];
+}

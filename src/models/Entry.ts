@@ -47,6 +47,7 @@ const entrySchema = new Schema<EntryDocument>({
 // Indexes for better performance
 entrySchema.index({ participantId: 1 });
 entrySchema.index({ eventId: 1 });
+entrySchema.index({ eventId: 1, entryTime: 1 });
 entrySchema.index({ scannerId: 1 });
 entrySchema.index({ entryTime: 1 });
 

@@ -15,6 +15,9 @@ import userRoutes from "./routes/users";
 import logRoutes from "./routes/logs";
 import statisticsRoutes from "./routes/statistics";
 import recommendationRoutes from "./routes/recommendations";
+import mcpRoutes from "./routes/mcp";
+import wellKnownRoutes from "./routes/wellKnown";
+import oauthRoutes from "./routes/oauth";
 // Load environment variables
 dotenv.config();
 
@@ -55,34 +58,95 @@ app.use(limiter);
 //
 
 // CORS configuration
-const allowedOrigins = [
-  "http://localhost:8080",
-  "http://127.0.0.1:8080",
-  "https://tishrei-entry-guardian.vercel.app",
+const isPublicMcpOrOAuthPath = (pathname: string): boolean => {
+  return (
+    pathname.startsWith("/.well-known/") ||
+    pathname === "/mcp" ||
+    pathname.startsWith("/mcp/") ||
+    pathname === "/oauth/register" ||
+    pathname === "/oauth/token" ||
+    pathname === "/oauth/revoke" ||
+    pathname === "/oauth/authorize"
+  );
+};
+
+const getAllowedOrigins = (): string[] => {
+  const origins = ["https://tishrei-entry-guardian.vercel.app"];
+
+  if (process.env.CORS_ORIGIN) {
+    origins.push(
+      ...process.env.CORS_ORIGIN.split(",")
+        .map((o) => o.trim())
+        .filter(Boolean)
+    );
+  }
+
+  if (process.env.NODE_ENV !== "production") {
+    origins.push(
+      "http://localhost:8080",
+      "http://127.0.0.1:8080",
+      "http://localhost:6274",
+      "http://127.0.0.1:6274"
+    );
+  }
+
+  return Array.from(new Set(origins));
+};
+
+const mcpAllowedHeaders = [
+  "Content-Type",
+  "Authorization",
+  "X-Requested-With",
+  "Accept",
+  "Mcp-Session-Id",
+  "MCP-Protocol-Version",
+  "Last-Event-ID",
 ];
 
-// הגדרת CORS
-const corsOptions = {
-  origin: function (origin: string | undefined, callback: any) {
-    if (!origin) return callback(null, true); // בקשות שלא מדפדפן (Postman, curl)
-    const isVercelPreview =
-      /^https:\/\/tishrei-entry-guardian-.*\.vercel\.app$/.test(origin);
-    if (allowedOrigins.includes(origin) || isVercelPreview)
-      return callback(null, true);
-    return callback(new Error("Not allowed by CORS"));
-  },
-  credentials: false,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
-  preflightContinue: false, // לא להמשיך ל־route אחרי OPTIONS
-  optionsSuccessStatus: 204, // סטטוס נכון ל־preflight
+const mcpExposedHeaders = ["Mcp-Session-Id", "WWW-Authenticate"];
+
+const corsOptionsDelegate: cors.CorsOptionsDelegate<express.Request> = (
+  req,
+  callback
+) => {
+  if (isPublicMcpOrOAuthPath(req.path)) {
+    callback(null, {
+      origin: "*",
+      credentials: false,
+      methods: ["GET", "POST", "DELETE", "OPTIONS", "HEAD"],
+      allowedHeaders: mcpAllowedHeaders,
+      exposedHeaders: mcpExposedHeaders,
+      preflightContinue: false,
+      optionsSuccessStatus: 204,
+    });
+    return;
+  }
+
+  const allowedOrigins = getAllowedOrigins();
+  callback(null, {
+    origin: function (origin: string | undefined, originCallback: any) {
+      if (!origin) return originCallback(null, true); // בקשות שלא מדפדפן (Postman, curl, MCP clients)
+      const isVercelPreview =
+        /^https:\/\/tishrei-entry-guardian-.*\.vercel\.app$/.test(origin);
+      if (allowedOrigins.includes(origin) || isVercelPreview) {
+        return originCallback(null, true);
+      }
+      return originCallback(new Error("Not allowed by CORS"));
+    },
+    credentials: false,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    allowedHeaders: mcpAllowedHeaders,
+    exposedHeaders: mcpExposedHeaders,
+    preflightContinue: false, // לא להמשיך ל־route אחרי OPTIONS
+    optionsSuccessStatus: 204, // סטטוס נכון ל־preflight
+  });
 };
 
 // הוספת ה‑middleware ל‑CORS לכל הבקשות
-app.use(cors(corsOptions));
+app.use(cors(corsOptionsDelegate));
 
 // טיפול אוטומטי בכל בקשות OPTIONS לכל הנתיבים
-app.options("*", cors(corsOptions));
+app.options("*", cors(corsOptionsDelegate));
 
 app.use(
   (
@@ -119,6 +183,9 @@ app.use("/api/users", userRoutes);
 app.use("/api/logs", logRoutes);
 app.use("/api/statistics", statisticsRoutes);
 app.use("/api/recommendations", recommendationRoutes);
+app.use("/.well-known", wellKnownRoutes);
+app.use("/oauth", oauthRoutes);
+app.use("/mcp", mcpRoutes);
 
 // 404 handler
 app.use("*", (req, res) => {
@@ -165,6 +232,16 @@ const startServer = async () => {
     //await seedUsers();
 
     // Start listening
+    if (
+      process.env.NODE_ENV === "production" &&
+      !process.env.MCP_PUBLIC_URL &&
+      !process.env.OAUTH_ISSUER_URL
+    ) {
+      console.warn(
+        "⚠️ MCP_PUBLIC_URL / OAUTH_ISSUER_URL is not set in production; OAuth metadata will fall back to the request Host header."
+      );
+    }
+
     app.listen(PORT, () => {
       console.log(`🚀 Server is running on port ${PORT}`);
       console.log(`📊 Environment: ${process.env.NODE_ENV || "development"}`);
