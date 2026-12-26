@@ -32,7 +32,10 @@ router.post('/', async (req: McpAuthenticatedRequest, res: Response): Promise<vo
     enableJsonResponse: true,
   });
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     void transport.close().catch(() => {});
     void server.close().catch(() => {});
   };

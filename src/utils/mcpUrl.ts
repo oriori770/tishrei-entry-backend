@@ -26,3 +26,25 @@ export const getOAuthIssuerUrl = (req: Request): string => {
 export const getFrontendUrl = (): string => {
   return (process.env.FRONTEND_URL || 'http://localhost:8080').replace(/\/$/, '');
 };
+
+export const normalizeResourceUrl = (rawUrl: string): string | null => {
+  try {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.hash || parsed.username || parsed.password) {
+      return null;
+    }
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin.toLowerCase()}${normalizedPath}${parsed.search}`;
+  } catch {
+    return null;
+  }
+};
+
+export const sanitizeHeaderParam = (value: string): string => {
+  return value.replace(/["\\\r\n]/g, '');
+};

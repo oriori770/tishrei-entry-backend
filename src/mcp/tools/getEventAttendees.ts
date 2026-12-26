@@ -56,16 +56,16 @@ export const registerGetEventAttendeesTool = (
           .number()
           .int()
           .min(1)
-          .default(1)
           .optional()
+          .default(1)
           .describe('מספר עמוד (ברירת מחדל: 1)'),
         limit: z
           .number()
           .int()
           .min(1)
           .max(200)
-          .default(100)
           .optional()
+          .default(100)
           .describe('מספר תוצאות בעמוד (ברירת מחדל: 100, מקסימום: 200)'),
       },
       annotations: {
@@ -198,7 +198,7 @@ export const registerGetEventAttendeesTool = (
 
         const [entries, totalAttendees] = await Promise.all([
           EntryModel.find({ eventId: targetEvent._id })
-            .populate('participantId', 'name family barcode phone city groupType isApproved')
+            .populate('participantId', 'name family phone city groupType isApproved')
             .populate('scannerId', 'name username')
             .sort({ entryTime: 1 })
             .skip(skip)
@@ -218,7 +218,6 @@ export const registerGetEventAttendeesTool = (
               : 'משתתף לא זמין',
             name: participant?.name ?? null,
             family: participant?.family ?? null,
-            barcode: participant?.barcode ?? null,
             phone: participant?.phone ?? null,
             city: participant?.city ?? null,
             groupType: participant?.groupType ?? null,

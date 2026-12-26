@@ -24,6 +24,14 @@ export const generateOAuthSecret = (prefix: string, bytes = 32): string => {
   return `${prefix}${crypto.randomBytes(bytes).toString('hex')}`;
 };
 
+export const isValidPkceCodeChallenge = (value: string): boolean => {
+  return /^[A-Za-z0-9_-]{43}$/.test(value);
+};
+
+export const isValidPkceCodeVerifier = (value: string): boolean => {
+  return /^[A-Za-z0-9\-._~]{43,128}$/.test(value);
+};
+
 export const verifyPkceS256 = (codeVerifier: string, codeChallenge: string): boolean => {
   const computed = crypto
     .createHash('sha256')
@@ -259,6 +267,8 @@ export interface OAuthTokenDocument extends Document {
   userId: mongoose.Types.ObjectId;
   clientId: string;
   clientName: string;
+  authCodeId?: mongoose.Types.ObjectId | null;
+  resource?: string;
   accessTokenHash: string;
   refreshTokenHash: string;
   scopes: McpScope[];
@@ -284,6 +294,14 @@ const oauthTokenSchema = new Schema<OAuthTokenDocument>(
     clientName: {
       type: String,
       default: 'MCP Client',
+    },
+    authCodeId: {
+      type: Schema.Types.ObjectId,
+      ref: 'OAuthAuthCode',
+      default: null,
+    },
+    resource: {
+      type: String,
     },
     accessTokenHash: {
       type: String,
@@ -341,6 +359,7 @@ const oauthTokenSchema = new Schema<OAuthTokenDocument>(
 );
 
 oauthTokenSchema.index({ userId: 1, revokedAt: 1 });
+oauthTokenSchema.index({ authCodeId: 1 });
 
 export const OAuthTokenModel = mongoose.model<OAuthTokenDocument>(
   'OAuthToken',

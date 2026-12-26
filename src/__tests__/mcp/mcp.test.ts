@@ -277,6 +277,68 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
         'רבקה לוי',
       ]);
       expect(payload.attendees[0].scannerName).toBe('סורק ראשי');
+      expect(payload.attendees[0].phone).toBe('0501111111');
+      expect(payload.attendees[0].barcode).toBeUndefined();
+    });
+
+    it('returns disambiguation list when multiple events match and error when none match', async () => {
+      await EventModel.create({
+        name: 'התוועדות נעילה',
+        date: new Date('2026-09-22T20:00:00Z'),
+        isActive: true,
+      });
+
+      const multiRes = await mcpRequest(scannerMcpToken, {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+          name: 'get_event_attendees',
+          arguments: { eventName: 'התוועדות' },
+        },
+      });
+      expect(multiRes.statusCode).toBe(200);
+      expect(multiRes.body.result.isError).toBeFalsy();
+      const multiPayload = JSON.parse(multiRes.body.result.content[0].text);
+      expect(multiPayload.matchingEvents).toHaveLength(2);
+
+      const noneRes = await mcpRequest(scannerMcpToken, {
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: {
+          name: 'get_event_attendees',
+          arguments: { eventName: 'אירוע שלא קיים כלל' },
+        },
+      });
+      expect(noneRes.statusCode).toBe(200);
+      expect(noneRes.body.result.isError).toBe(true);
+      const nonePayload = JSON.parse(noneRes.body.result.content[0].text);
+      expect(nonePayload.availableEvents.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('strips write scope on /mcp after user role is downgraded from Admin to Scanner', async () => {
+      const adminUser = await UserModel.create({
+        username: 'mcpdowngrade',
+        password: 'password123',
+        name: 'מנהל זמני',
+        role: UserRole.Admin,
+        isActive: true,
+      });
+      const { rawAccessToken } = await createOAuthToken(adminUser._id, {
+        scopes: ['write'],
+      });
+
+      // Downgrade Admin -> Scanner so effective scopes become []
+      await UserModel.findByIdAndUpdate(adminUser._id, { role: UserRole.Scanner });
+
+      const listRes = await mcpRequest(rawAccessToken, {
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/list',
+      });
+      expect(listRes.statusCode).toBe(200);
+      expect(listRes.body.result.tools).toEqual([]);
     });
 
     it('finds event attendees by partial Hebrew eventName and supports pagination', async () => {
