@@ -38,8 +38,12 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
   let testEvent: any;
 
   const geminiRedirectUri = 'https://oauth-redirect.googleusercontent.com/r/custom-mcp-test';
+  const originalMcpPublicUrl = process.env.MCP_PUBLIC_URL;
+  const originalOAuthIssuerUrl = process.env.OAUTH_ISSUER_URL;
 
   beforeEach(async () => {
+    delete process.env.MCP_PUBLIC_URL;
+    delete process.env.OAUTH_ISSUER_URL;
     await OAuthTokenModel.deleteMany({});
     await OAuthAuthCodeModel.deleteMany({});
     await OAuthAuthRequestModel.deleteMany({});
@@ -81,6 +85,19 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
       method: 'barcode',
       entryTime: new Date('2026-09-12T19:15:00Z'),
     });
+  });
+
+  afterEach(() => {
+    if (originalMcpPublicUrl === undefined) {
+      delete process.env.MCP_PUBLIC_URL;
+    } else {
+      process.env.MCP_PUBLIC_URL = originalMcpPublicUrl;
+    }
+    if (originalOAuthIssuerUrl === undefined) {
+      delete process.env.OAUTH_ISSUER_URL;
+    } else {
+      process.env.OAUTH_ISSUER_URL = originalOAuthIssuerUrl;
+    }
   });
 
   describe('Discovery metadata & WWW-Authenticate', () => {

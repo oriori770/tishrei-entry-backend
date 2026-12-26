@@ -1,5 +1,14 @@
 import { Router } from 'express';
-import { login, googleLogin, getProfile, changePassword, forgotPassword, resetPassword } from '../controllers/authController';
+import {
+  login,
+  googleLogin,
+  googleLoginRedirect,
+  exchangeGoogleLoginCode,
+  getProfile,
+  changePassword,
+  forgotPassword,
+  resetPassword,
+} from '../controllers/authController';
 import { authenticateToken } from '../middleware/auth';
 
 const router = Router();
@@ -7,6 +16,8 @@ const router = Router();
 // Public routes
 router.post('/login', login);
 router.post('/google-login', googleLogin);
+router.post('/google-redirect', googleLoginRedirect);
+router.post('/google-exchange', exchangeGoogleLoginCode);
 router.post('/forgot-password', forgotPassword);
 router.post('/reset-password/:token', resetPassword);
 

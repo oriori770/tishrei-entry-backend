@@ -3,10 +3,59 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import { UserModel } from '../models/User';
+import {
+  GoogleLoginCodeModel,
+  hashGoogleLoginCode,
+} from '../models/GoogleLoginCode';
 import { LoginRequest, LoginResponse, ApiResponse, UserRole } from '../types';
 import { sendEmail } from '../services/emailService';
+import { getFrontendUrl } from '../utils/mcpUrl';
+
+const GOOGLE_LOGIN_CODE_TTL_MS = 60 * 1000; // 60 seconds
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+const getCookieValue = (
+  cookieHeader: string | undefined,
+  name: string
+): string | null => {
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    if (key === name) {
+      const rawVal = pair.slice(eqIdx + 1).trim();
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return rawVal;
+      }
+    }
+  }
+  return null;
+};
+
+const timingSafeStringEqual = (a: string, b: string): boolean => {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+const signUserJwt = (user: any): string =>
+  jwt.sign(
+    { userId: user._id, role: user.role },
+    process.env.JWT_SECRET || 'fallback-secret',
+    { expiresIn: process.env.JWT_EXPIRES_IN || '24h' } as any
+  );
+
+const sanitizeUser = (user: any): any => {
+  const userResponse = user.toObject() as any;
+  delete userResponse.password;
+  return userResponse;
+};
 
 async function verifyGoogleToken(token: string) {
   const ticket = await googleClient.verifyIdToken({
@@ -31,7 +80,7 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
 
     const googleUser = await verifyGoogleToken(credential);
 
-    if (!googleUser || !googleUser.email) {
+    if (!googleUser || !googleUser.email || googleUser.email_verified === false) {
       res.status(401).json({
         success: false,
         error: 'התחברות באמצעות גוגל נכשלה'
@@ -62,15 +111,10 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
     }
 
     // Generate JWT token
-    const token = jwt.sign(
-      { userId: user._id, role: user.role },
-      process.env.JWT_SECRET || 'fallback-secret',
-      { expiresIn: process.env.JWT_EXPIRES_IN || '24h' } as any
-    );
+    const token = signUserJwt(user);
 
     // Remove password from response
-    const userResponse = user.toObject() as any;
-    delete userResponse.password;
+    const userResponse = sanitizeUser(user);
 
     const response: ApiResponse<LoginResponse> = {
       success: true,
@@ -87,6 +131,141 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
     res.status(401).json({
       success: false,
       error: 'התחברות באמצעות גוגל נכשלה'
+    });
+  }
+};
+
+// POST /api/auth/google-redirect — Google Identity Services redirect mode callback (form POST)
+export const googleLoginRedirect = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  const frontendUrl = getFrontendUrl();
+  const redirectWithError = (message: string): void => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    const target = new URL(`${frontendUrl}/login`);
+    target.searchParams.set('google_error', message);
+    res.redirect(302, target.toString());
+  };
+
+  try {
+    // Double-submit CSRF cookie check required by Google Identity Services redirect mode
+    const csrfCookie = getCookieValue(req.headers.cookie, 'g_csrf_token');
+    const csrfBody =
+      typeof req.body?.g_csrf_token === 'string' ? req.body.g_csrf_token.trim() : '';
+
+    if (!csrfCookie || !csrfBody || !timingSafeStringEqual(csrfCookie, csrfBody)) {
+      redirectWithError('אימות האבטחה של גוגל נכשל. אנא נסי שוב.');
+      return;
+    }
+
+    const credential =
+      typeof req.body?.credential === 'string' ? req.body.credential.trim() : '';
+    if (!credential) {
+      redirectWithError('נדרש token של גוגל');
+      return;
+    }
+
+    const googleUser = await verifyGoogleToken(credential);
+    if (!googleUser || !googleUser.email || googleUser.email_verified === false) {
+      redirectWithError('התחברות באמצעות גוגל נכשלה');
+      return;
+    }
+
+    const email = googleUser.email.toLowerCase();
+    const user = await UserModel.findOne({ email });
+    if (!user) {
+      redirectWithError('משתמש לא נמצא במערכת. אנא צור קשר עם מנהל המערכת.');
+      return;
+    }
+
+    if (!user.isActive) {
+      redirectWithError('המשתמש לא פעיל');
+      return;
+    }
+
+    const rawCode = crypto.randomBytes(32).toString('hex');
+    await GoogleLoginCodeModel.create({
+      codeHash: hashGoogleLoginCode(rawCode),
+      userId: user._id,
+      expiresAt: new Date(Date.now() + GOOGLE_LOGIN_CODE_TTL_MS),
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    const target = new URL(`${frontendUrl}/login`);
+    target.searchParams.set('google_code', rawCode);
+    res.redirect(302, target.toString());
+  } catch (error) {
+    console.error('Google redirect login error:', error);
+    redirectWithError('התחברות באמצעות גוגל נכשלה');
+  }
+};
+
+// POST /api/auth/google-exchange — exchanges short-lived single-use google_code for JWT
+export const exchangeGoogleLoginCode = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!code) {
+      res.status(400).json({
+        success: false,
+        error: 'קוד התחברות חסר',
+      });
+      return;
+    }
+
+    const codeDoc = await GoogleLoginCodeModel.findOneAndUpdate(
+      {
+        codeHash: hashGoogleLoginCode(code),
+        usedAt: null,
+        expiresAt: { $gt: new Date() },
+      },
+      { $set: { usedAt: new Date() } },
+      { returnDocument: 'after' }
+    );
+
+    if (!codeDoc) {
+      res.status(401).json({
+        success: false,
+        error: 'קוד ההתחברות אינו תקין או שפג תוקפו. אנא נסי שוב.',
+      });
+      return;
+    }
+
+    const user = await UserModel.findById(codeDoc.userId);
+    if (!user || !user.isActive) {
+      res.status(401).json({
+        success: false,
+        error: 'משתמש לא נמצא או לא פעיל',
+      });
+      return;
+    }
+
+    const token = signUserJwt(user);
+    const userResponse = sanitizeUser(user);
+
+    const response: ApiResponse<LoginResponse> = {
+      success: true,
+      data: {
+        token,
+        user: userResponse,
+      },
+      message: 'התחברות הצליחה',
+    };
+
+    res.status(200).json(response);
+  } catch (error) {
+    console.error('Google code exchange error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'שגיאה בשרת',
     });
   }
 };

@@ -42,7 +42,11 @@ app.use((req, res, next) => {
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 // Security middleware
-app.use(helmet());
+app.use(
+  helmet({
+    crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
+  })
+);
 
 // Rate limiting
 const limiter = rateLimit({
@@ -116,6 +120,29 @@ const corsOptionsDelegate: cors.CorsOptionsDelegate<express.Request> = (
       methods: ["GET", "POST", "DELETE", "OPTIONS", "HEAD"],
       allowedHeaders: mcpAllowedHeaders,
       exposedHeaders: mcpExposedHeaders,
+      preflightContinue: false,
+      optionsSuccessStatus: 204,
+    });
+    return;
+  }
+
+  if (req.path === "/api/auth/google-redirect") {
+    const allowedOrigins = getAllowedOrigins();
+    callback(null, {
+      origin: function (origin: string | undefined, originCallback: any) {
+        if (!origin || origin === "https://accounts.google.com") {
+          return originCallback(null, true);
+        }
+        const isVercelPreview =
+          /^https:\/\/tishrei-entry-guardian-.*\.vercel\.app$/.test(origin);
+        if (allowedOrigins.includes(origin) || isVercelPreview) {
+          return originCallback(null, true);
+        }
+        return originCallback(new Error("Not allowed by CORS"));
+      },
+      credentials: false,
+      methods: ["POST", "OPTIONS"],
+      allowedHeaders: ["Content-Type"],
       preflightContinue: false,
       optionsSuccessStatus: 204,
     });

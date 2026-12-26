@@ -1,18 +1,29 @@
 import request from 'supertest';
+import { OAuth2Client } from 'google-auth-library';
 import app from '../../index'; // Assuming we exported the app
 import { UserModel } from '../../models/User';
+import {
+  GoogleLoginCodeModel,
+  hashGoogleLoginCode,
+} from '../../models/GoogleLoginCode';
+import { UserRole } from '../../types';
 import jwt from 'jsonwebtoken';
 
 describe('Auth Endpoints', () => {
   beforeEach(async () => {
+    await GoogleLoginCodeModel.deleteMany({});
     await UserModel.deleteMany({});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   const validUser = {
     username: 'testadmin',
     password: 'password123',
     name: 'Admin User',
-    role: 'admin',
+    role: UserRole.Admin,
     isActive: true,
   };
 
@@ -105,6 +116,146 @@ describe('Auth Endpoints', () => {
       const res = await request(app).get('/api/auth/profile');
       expect(res.statusCode).toBe(401);
       expect(res.body.success).toBe(false);
+    });
+  });
+
+  describe('POST /api/auth/google-redirect & POST /api/auth/google-exchange', () => {
+    it('redirects with google_error when g_csrf_token is missing or mismatched', async () => {
+      const missingRes = await request(app)
+        .post('/api/auth/google-redirect')
+        .set('Origin', 'https://accounts.google.com')
+        .type('form')
+        .send({ credential: 'fake-id-token' });
+
+      expect(missingRes.statusCode).toBe(302);
+      const missingUrl = new URL(missingRes.headers.location);
+      expect(missingUrl.pathname).toBe('/login');
+      expect(missingUrl.searchParams.get('google_error')).toContain('אימות האבטחה');
+
+      const mismatchRes = await request(app)
+        .post('/api/auth/google-redirect')
+        .set('Origin', 'https://accounts.google.com')
+        .set('Cookie', 'g_csrf_token=cookie-token')
+        .type('form')
+        .send({ credential: 'fake-id-token', g_csrf_token: 'body-token' });
+
+      expect(mismatchRes.statusCode).toBe(302);
+      const mismatchUrl = new URL(mismatchRes.headers.location);
+      expect(mismatchUrl.searchParams.get('google_error')).toContain('אימות האבטחה');
+    });
+
+    it('accepts accounts.google.com Origin, issues a single-use google_code, and exchanges it once', async () => {
+      const user = await UserModel.create({
+        ...validUser,
+        email: 'googleuser@example.com',
+      });
+
+      jest.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockImplementation(async () => ({
+        getPayload: () => ({
+          email: 'googleuser@example.com',
+          email_verified: true,
+        }),
+      }) as any);
+
+      const redirectRes = await request(app)
+        .post('/api/auth/google-redirect')
+        .set('Origin', 'https://accounts.google.com')
+        .set('Cookie', 'g_csrf_token=csrf-123')
+        .type('form')
+        .send({ credential: 'valid-id-token', g_csrf_token: 'csrf-123' });
+
+      expect(redirectRes.statusCode).toBe(302);
+      const redirectUrl = new URL(redirectRes.headers.location);
+      expect(redirectUrl.pathname).toBe('/login');
+      const googleCode = redirectUrl.searchParams.get('google_code');
+      expect(googleCode).toBeTruthy();
+
+      // First exchange succeeds and returns JWT + user without password
+      const exchangeRes = await request(app)
+        .post('/api/auth/google-exchange')
+        .send({ code: googleCode });
+
+      expect(exchangeRes.statusCode).toBe(200);
+      expect(exchangeRes.body.success).toBe(true);
+      expect(exchangeRes.body.data.token).toBeTruthy();
+      expect(exchangeRes.body.data.user.username).toBe(user.username);
+      expect(exchangeRes.body.data.user.password).toBeUndefined();
+
+      // Replay fails with 401
+      const replayRes = await request(app)
+        .post('/api/auth/google-exchange')
+        .send({ code: googleCode });
+      expect(replayRes.statusCode).toBe(401);
+      expect(replayRes.body.success).toBe(false);
+    });
+
+    it('redirects with Hebrew google_error for unregistered or inactive users', async () => {
+      jest.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockImplementation(async () => ({
+        getPayload: () => ({
+          email: 'unknown@example.com',
+          email_verified: true,
+        }),
+      }) as any);
+
+      const notFoundRes = await request(app)
+        .post('/api/auth/google-redirect')
+        .set('Cookie', 'g_csrf_token=csrf-abc')
+        .type('form')
+        .send({ credential: 'valid-id-token', g_csrf_token: 'csrf-abc' });
+
+      expect(notFoundRes.statusCode).toBe(302);
+      expect(
+        new URL(notFoundRes.headers.location).searchParams.get('google_error')
+      ).toContain('משתמש לא נמצא במערכת');
+
+      await UserModel.create({
+        ...validUser,
+        username: 'inactivegoogle',
+        email: 'inactive@example.com',
+        isActive: false,
+      });
+
+      jest.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockImplementation(async () => ({
+        getPayload: () => ({
+          email: 'inactive@example.com',
+          email_verified: true,
+        }),
+      }) as any);
+
+      const inactiveRes = await request(app)
+        .post('/api/auth/google-redirect')
+        .set('Cookie', 'g_csrf_token=csrf-def')
+        .type('form')
+        .send({ credential: 'valid-id-token', g_csrf_token: 'csrf-def' });
+
+      expect(inactiveRes.statusCode).toBe(302);
+      expect(
+        new URL(inactiveRes.headers.location).searchParams.get('google_error')
+      ).toContain('המשתמש לא פעיל');
+    });
+
+    it('rejects expired or invalid google_code on exchange', async () => {
+      const user = await UserModel.create({
+        ...validUser,
+        email: 'expired@example.com',
+      });
+
+      const expiredCode = 'expired-code-123';
+      await GoogleLoginCodeModel.create({
+        codeHash: hashGoogleLoginCode(expiredCode),
+        userId: user._id,
+        expiresAt: new Date(Date.now() - 5000),
+      });
+
+      const expiredRes = await request(app)
+        .post('/api/auth/google-exchange')
+        .send({ code: expiredCode });
+      expect(expiredRes.statusCode).toBe(401);
+
+      const invalidRes = await request(app)
+        .post('/api/auth/google-exchange')
+        .send({ code: 'does-not-exist' });
+      expect(invalidRes.statusCode).toBe(401);
     });
   });
 });
