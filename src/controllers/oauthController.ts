@@ -21,6 +21,7 @@ import {
   verifyPkceS256,
 } from '../models/OAuth';
 import { UserModel } from '../models/User';
+import { TenantModel } from '../models/Tenant';
 import { McpScope, UserRole } from '../types';
 import {
   getFrontendUrl,
@@ -527,6 +528,53 @@ export const getAuthorizeDetails = async (
       return;
     }
 
+    // Resolve tenant info & enforce active tenant for non-SuperAdmin users
+    let tenantSummary: { _id: string; name: string; slug: string } | null = null;
+    let availableTenants: Array<{ _id: string; name: string; slug: string }> | undefined;
+
+    if (user.role === UserRole.SuperAdmin) {
+      const activeTenants = await TenantModel.find({ isActive: true })
+        .select('name slug')
+        .sort({ createdAt: 1 })
+        .lean();
+      availableTenants = activeTenants.map((t: any) => ({
+        _id: t._id.toString(),
+        name: t.name,
+        slug: t.slug,
+      }));
+      const headerTenantId =
+        typeof req.headers['x-tenant-id'] === 'string'
+          ? req.headers['x-tenant-id'].trim()
+          : '';
+      const matched = headerTenantId
+        ? availableTenants.find((t) => t._id === headerTenantId || t.slug === headerTenantId)
+        : availableTenants[0];
+      tenantSummary = matched ?? null;
+    } else {
+      if (!user.tenantId) {
+        res.status(403).json({
+          success: false,
+          error: 'המשתמש אינו משויך לארגון',
+        });
+        return;
+      }
+      const tenant = await TenantModel.findById(user.tenantId)
+        .select('name slug isActive')
+        .lean();
+      if (!tenant || !tenant.isActive) {
+        res.status(403).json({
+          success: false,
+          error: 'הארגון שלך מושבת כרגע ולא ניתן לאשר חיבורי MCP',
+        });
+        return;
+      }
+      tenantSummary = {
+        _id: tenant._id.toString(),
+        name: tenant.name,
+        slug: tenant.slug,
+      };
+    }
+
     const allowedScopes = getAllowedScopesForRole(user.role as UserRole);
     const effectiveRequested = authReq.requestedScopes.filter((s) =>
       allowedScopes.includes(s)
@@ -541,6 +589,8 @@ export const getAuthorizeDetails = async (
         redirectUri: authReq.redirectUri,
         requestedScopes: effectiveRequested.length > 0 ? effectiveRequested : ['read'],
         allowedScopes,
+        tenant: tenantSummary,
+        ...(availableTenants !== undefined ? { availableTenants } : {}),
         user: {
           _id: user._id.toString(),
           name: user.name,
@@ -567,17 +617,54 @@ export const submitAuthorizeDecision = async (
       return;
     }
 
-    const { requestId, approved, scopes, expiresInDays } = req.body || {};
+    const { requestId, approved, scopes, expiresInDays, tenantId: requestedTenantId } = req.body || {};
     if (!requestId || typeof requestId !== 'string') {
       res.status(400).json({ success: false, error: 'חסר מזהה בקשת הרשאה' });
       return;
     }
 
-    // Validate scopes and expiration before consuming request when approved
+    // Validate tenant binding, scopes, and expiration before consuming request when approved
     const allowedScopes = getAllowedScopesForRole(user.role as UserRole);
     let finalScopes: McpScope[] = ['read'];
     let tokenExpiresAt: Date | null = null;
+    let boundTenantId: mongoose.Types.ObjectId | null = null;
+
     if (approved) {
+      if (user.role === UserRole.SuperAdmin) {
+        if (requestedTenantId !== undefined && requestedTenantId !== null && requestedTenantId !== '') {
+          if (typeof requestedTenantId !== 'string' || !mongoose.Types.ObjectId.isValid(requestedTenantId)) {
+            res.status(400).json({ success: false, error: 'מזהה ארגון לא תקין' });
+            return;
+          }
+          const targetTenant = await TenantModel.findById(requestedTenantId).select('isActive');
+          if (!targetTenant || !targetTenant.isActive) {
+            res.status(400).json({ success: false, error: 'הארגון שנבחר לא נמצא או אינו פעיל' });
+            return;
+          }
+          boundTenantId = targetTenant._id as mongoose.Types.ObjectId;
+        } else {
+          boundTenantId = null;
+        }
+      } else {
+        // Non-SuperAdmin MUST always bind to their own active tenant (ignore requestedTenantId)
+        if (!user.tenantId) {
+          res.status(403).json({
+            success: false,
+            error: 'המשתמש אינו משויך לארגון',
+          });
+          return;
+        }
+        const userTenant = await TenantModel.findById(user.tenantId).select('isActive');
+        if (!userTenant || !userTenant.isActive) {
+          res.status(403).json({
+            success: false,
+            error: 'הארגון שלך מושבת כרגע ולא ניתן לאשר חיבורי MCP',
+          });
+          return;
+        }
+        boundTenantId = userTenant._id as mongoose.Types.ObjectId;
+      }
+
       if (Array.isArray(scopes) && scopes.length > 0) {
         const uniqueScopes = Array.from(new Set(scopes)) as McpScope[];
         const invalid = uniqueScopes.filter((s) => !ALL_MCP_SCOPES.includes(s));
@@ -621,7 +708,7 @@ export const submitAuthorizeDecision = async (
         expiresAt: { $gt: new Date() },
       },
       { $set: { consumedAt: new Date() } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!authReq) {
@@ -662,6 +749,7 @@ export const submitAuthorizeDecision = async (
       codeHash: hashOAuthValue(rawCode),
       clientId: authReq.clientId,
       userId: user._id,
+      tenantId: boundTenantId,
       redirectUri: authReq.redirectUri,
       codeChallenge: authReq.codeChallenge,
       codeChallengeMethod: authReq.codeChallengeMethod,
@@ -822,6 +910,34 @@ export const token = async (req: Request, res: Response): Promise<void> => {
         return;
       }
 
+      // Verify tenant binding & active tenant status
+      let tokenTenantId: mongoose.Types.ObjectId | null = null;
+      if (user.role === UserRole.SuperAdmin) {
+        if (authCode.tenantId) {
+          const boundTenant = await TenantModel.findById(authCode.tenantId).select('isActive');
+          if (!boundTenant || !boundTenant.isActive) {
+            sendOAuthError(res, 400, 'invalid_grant', 'Organization is not active');
+            return;
+          }
+          tokenTenantId = boundTenant._id as mongoose.Types.ObjectId;
+        }
+      } else {
+        if (!user.tenantId) {
+          sendOAuthError(res, 400, 'invalid_grant', 'User is not assigned to an organization');
+          return;
+        }
+        if (authCode.tenantId && authCode.tenantId.toString() !== user.tenantId.toString()) {
+          sendOAuthError(res, 400, 'invalid_grant', 'Organization binding mismatch');
+          return;
+        }
+        const userTenant = await TenantModel.findById(user.tenantId).select('isActive');
+        if (!userTenant || !userTenant.isActive) {
+          sendOAuthError(res, 400, 'invalid_grant', 'Organization is not active');
+          return;
+        }
+        tokenTenantId = userTenant._id as mongoose.Types.ObjectId;
+      }
+
       const allowedScopes = getAllowedScopesForRole(user.role as UserRole);
       const effectiveScopes = authCode.scopes.filter((s) => allowedScopes.includes(s));
       if (effectiveScopes.length === 0) {
@@ -847,6 +963,7 @@ export const token = async (req: Request, res: Response): Promise<void> => {
 
       await OAuthTokenModel.create({
         userId: user._id,
+        tenantId: tokenTenantId,
         clientId: client.clientId,
         clientName: client.clientName,
         authCodeId: authCode._id,
@@ -897,6 +1014,31 @@ export const token = async (req: Request, res: Response): Promise<void> => {
       if (!user || !user.isActive) {
         sendOAuthError(res, 400, 'invalid_grant', 'User is not active');
         return;
+      }
+
+      // Verify tenant is still active and matches token binding on refresh
+      if (user.role === UserRole.SuperAdmin) {
+        if (tokenDoc.tenantId) {
+          const boundTenant = await TenantModel.findById(tokenDoc.tenantId).select('isActive');
+          if (!boundTenant || !boundTenant.isActive) {
+            sendOAuthError(res, 400, 'invalid_grant', 'Organization is not active');
+            return;
+          }
+        }
+      } else {
+        if (!user.tenantId) {
+          sendOAuthError(res, 400, 'invalid_grant', 'User is not assigned to an organization');
+          return;
+        }
+        if (tokenDoc.tenantId && tokenDoc.tenantId.toString() !== user.tenantId.toString()) {
+          sendOAuthError(res, 400, 'invalid_grant', 'Organization binding mismatch');
+          return;
+        }
+        const userTenant = await TenantModel.findById(user.tenantId).select('isActive');
+        if (!userTenant || !userTenant.isActive) {
+          sendOAuthError(res, 400, 'invalid_grant', 'Organization is not active');
+          return;
+        }
       }
 
       const allowedScopes = getAllowedScopesForRole(user.role as UserRole);
@@ -1027,11 +1169,29 @@ export const listOAuthConnections = async (
     const connections = await OAuthTokenModel.find({
       userId: user._id,
       revokedAt: null,
-    }).sort({ createdAt: -1 });
+    })
+      .populate('tenantId', 'name slug')
+      .sort({ createdAt: -1 });
+
+    const serialized = connections.map((doc: any) => {
+      const obj = doc.toObject();
+      const populatedTenant = obj.tenantId && typeof obj.tenantId === 'object' && obj.tenantId._id
+        ? {
+            _id: obj.tenantId._id.toString(),
+            name: obj.tenantId.name,
+            slug: obj.tenantId.slug,
+          }
+        : null;
+      return {
+        ...obj,
+        tenantId: populatedTenant ? populatedTenant._id : (obj.tenantId ? obj.tenantId.toString() : null),
+        tenant: populatedTenant,
+      };
+    });
 
     res.status(200).json({
       success: true,
-      data: connections,
+      data: serialized,
     });
   } catch (error) {
     console.error('List OAuth connections error:', error);
@@ -1039,7 +1199,7 @@ export const listOAuthConnections = async (
   }
 };
 
-// DELETE /oauth/connections/:id — allows user or admin to disconnect an OAuth app from the website UI
+// DELETE /oauth/connections/:id — allows user or admin (within same tenant) to disconnect an OAuth app
 export const revokeOAuthConnection = async (
   req: AuthRequest,
   res: Response
@@ -1071,11 +1231,31 @@ export const revokeOAuthConnection = async (
     }
 
     if (!isOwner && user.role === UserRole.Admin) {
-      const owner = await UserModel.findById(connection.userId).select('role');
+      const owner = await UserModel.findById(connection.userId).select('role tenantId');
       if (owner?.role === UserRole.SuperAdmin) {
         res.status(403).json({
           success: false,
           error: 'אין לך הרשאה לנתק חיבור של מנהל ראשי',
+        });
+        return;
+      }
+
+      const connectionTenantId =
+        connection.tenantId?.toString() || owner?.tenantId?.toString() || null;
+      const adminTenantId = user.tenantId?.toString() || null;
+
+      if (!adminTenantId || !connectionTenantId || connectionTenantId !== adminTenantId) {
+        res.status(403).json({
+          success: false,
+          error: 'אין לך הרשאה לנתק חיבור של ארגון אחר',
+        });
+        return;
+      }
+
+      if (owner?.role === UserRole.Admin) {
+        res.status(403).json({
+          success: false,
+          error: 'מנהל רגיל אינו רשאי לנתק חיבור של מנהל אחר',
         });
         return;
       }

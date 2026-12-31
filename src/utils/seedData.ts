@@ -7,6 +7,12 @@ import { UserModel } from '../models/User';
 import { EventModel } from '../models/Event';
 import { ParticipantModel } from '../models/Participant';
 import { EntryModel } from '../models/Entry';
+import {
+  TenantModel,
+  DEFAULT_GENERIC_GROUP_TYPES,
+  DEFAULT_TENANT_CATEGORIES,
+} from '../models/Tenant';
+import { ensureMultiTenantMigration } from '../scripts/migrateToMultiTenant';
 import { UserRole, GroupType } from '../types';
 import { recommendationClient } from '../services/recommendationClient';
 
@@ -90,6 +96,33 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
   const defaultPassword = process.env.DEFAULT_USER_PASSWORD || '770770';
   const superAdminPassword = process.env.SUPER_ADMIN_PASSWORD || 'admin770';
 
+  // Ensure default primary tenant exists (achot-tishrei)
+  const primaryTenant = await ensureMultiTenantMigration();
+  const primaryTenantId = primaryTenant._id;
+
+  // Ensure secondary demo tenant exists for multi-tenant testing
+  let demoTenant = await TenantModel.findOne({ slug: 'community-club' });
+  if (!demoTenant) {
+    demoTenant = await TenantModel.create({
+      slug: 'community-club',
+      name: 'מועדון קהילתי לדוגמה',
+      description: 'ארגון דמו שני לבדיקת הפרדת נתונים במערכת רב-לקוחות',
+      branding: {
+        logoText: 'מועדון קהילתי',
+        logoSubtext: 'מערכת אירועים וכניסות',
+        primaryColor: 'blue',
+      },
+      groupTypes: DEFAULT_GENERIC_GROUP_TYPES.map((g) => ({ ...g })),
+      categories: DEFAULT_TENANT_CATEGORIES.map((c) => ({ ...c })),
+      settings: {
+        requireParticipantApproval: false,
+        allowManualEntry: true,
+      },
+      isActive: true,
+    });
+  }
+  const demoTenantId = demoTenant._id;
+
   if (options.clearExisting) {
     console.log('🧹 [1/5] מנקה משתתפות, אירועים וכניסות קיימים (משתמשים ומנהלים קיימים נשמרים)...');
     await EntryModel.deleteMany({});
@@ -127,6 +160,7 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
       const existing = await UserModel.findOne({ username: m.username });
       if (!existing) {
         const user = new UserModel({
+          tenantId: primaryTenantId,
           username: m.username,
           password: defaultPassword,
           name: m.name,
@@ -143,14 +177,39 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
     console.log(`   ⏭️ נמצאו כבר ${existingManagersCount} מנהלים במערכת — מדלג על יצירת מנהלים.`);
   }
 
+  // Ensure demo tenant admin & scanner exist
+  if (!(await UserModel.findOne({ username: 'demo_admin' }))) {
+    await UserModel.create({
+      tenantId: demoTenantId,
+      username: 'demo_admin',
+      password: defaultPassword,
+      name: 'מנהל מועדון קהילתי',
+      email: 'demo_admin@community.local',
+      role: UserRole.Admin,
+      isActive: true,
+    });
+  }
+  if (!(await UserModel.findOne({ username: 'demo_scanner' }))) {
+    await UserModel.create({
+      tenantId: demoTenantId,
+      username: 'demo_scanner',
+      password: defaultPassword,
+      name: 'סורק מועדון קהילתי',
+      email: 'demo_scanner@community.local',
+      role: UserRole.Scanner,
+      isActive: true,
+    });
+  }
+
   // סורקים (נדרשים עבור שיוך כניסות)
-  let availableScanners = await UserModel.find({ role: UserRole.Scanner });
+  let availableScanners = await UserModel.find({ role: UserRole.Scanner, tenantId: primaryTenantId });
   const createdScanners: any[] = [];
   if (availableScanners.length === 0) {
     for (const s of SCANNERS_DATA) {
       const existing = await UserModel.findOne({ username: s.username });
       if (!existing) {
         const user = new UserModel({
+          tenantId: primaryTenantId,
           username: s.username,
           password: defaultPassword,
           name: s.name,
@@ -162,7 +221,7 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
         createdScanners.push(user);
       }
     }
-    availableScanners = await UserModel.find({ role: UserRole.Scanner });
+    availableScanners = await UserModel.find({ role: UserRole.Scanner, tenantId: primaryTenantId });
     console.log(`   ✅ נוצרו ${createdScanners.length} עמדות סריקה.\n`);
   } else {
     console.log(`   ⏭️ נמצאו כבר ${availableScanners.length} עמדות סריקה קיימות — משתמש בהן.\n`);
@@ -243,6 +302,7 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
 
     participantsToInsert.push({
       _id: participantId,
+      tenantId: primaryTenantId,
       name: firstName,
       family: lastName,
       barcode: barcodeNum.toString(),
@@ -584,6 +644,8 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
   const createdEvents: any[] = [];
   for (const ec of eventsConfig) {
     const event = new EventModel({
+      tenantId: primaryTenantId,
+      group_id: primaryTenantId.toString(),
       name: ec.name,
       date: ec.date,
       description: ec.description,
@@ -677,6 +739,7 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
         const method = Math.random() < 0.85 ? 'barcode' : 'manual';
 
         entriesToInsert.push({
+          tenantId: primaryTenantId,
           participantId: participant._id,
           eventId: event._id,
           scannerId,
@@ -694,6 +757,7 @@ export async function seedData(options: SeedOptions = { clearExisting: true }): 
       const scannerId = scannerIds[Math.floor(Math.random() * scannerIds.length)];
       const entryTime = new Date(event.date.getTime() + Math.floor(Math.random() * 15) * 60 * 1000);
       entriesToInsert.push({
+        tenantId: primaryTenantId,
         participantId: participant._id,
         eventId: event._id,
         scannerId,

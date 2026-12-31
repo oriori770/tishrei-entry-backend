@@ -9,11 +9,13 @@ import {
   toggleEventStatus
 } from '../controllers/eventController';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
+import { resolveTenantContext } from '../middleware/tenant';
 
 const router = Router();
 
-// All routes require authentication
+// All routes require authentication and active tenant context
 router.use(authenticateToken);
+router.use(resolveTenantContext);
 
 // Routes accessible by both admin and scanner
 router.get('/', getAllEvents);

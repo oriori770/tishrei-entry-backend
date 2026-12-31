@@ -10,12 +10,14 @@ import {
   resetUserPassword
 } from '../controllers/userController';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
+import { resolveTenantContext } from '../middleware/tenant';
 
 const router = Router();
 
-// All routes require authentication and admin role
+// All routes require authentication, admin role, and tenant context
 router.use(authenticateToken);
 router.use(requireAdmin);
+router.use(resolveTenantContext);
 
 router.get('/', getAllUsers);
 router.get('/scanners', getScanners);

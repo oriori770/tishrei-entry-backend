@@ -4,6 +4,8 @@ import { EntryModel } from '../../models/Entry';
 import { ParticipantModel } from '../../models/Participant';
 import { EventModel } from '../../models/Event';
 import { UserModel } from '../../models/User';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 
@@ -12,14 +14,20 @@ describe('Entry Endpoints', () => {
   let adminUser: any;
   let participant: any;
   let event: any;
+  let tenantId: any;
 
   beforeEach(async () => {
     await EntryModel.deleteMany({});
     await ParticipantModel.deleteMany({});
     await EventModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
 
     adminUser = new UserModel({
+      tenantId,
       username: 'testadmin',
       password: 'password123',
       name: 'Admin User',
@@ -29,12 +37,13 @@ describe('Entry Endpoints', () => {
     await adminUser.save();
 
     token = jwt.sign(
-      { userId: adminUser._id, role: adminUser.role },
+      { userId: adminUser._id, role: adminUser.role, tenantId: tenantId.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );
 
     participant = new ParticipantModel({
+      tenantId,
       idNumber: '123456789',
       name: 'John Doe',
       firstName: 'John',
@@ -47,6 +56,7 @@ describe('Entry Endpoints', () => {
     await participant.save();
 
     event = new EventModel({
+      tenantId,
       name: 'Test Event',
       date: new Date(),
       location: 'Test Location',
@@ -121,6 +131,7 @@ describe('Entry Endpoints', () => {
   describe('GET /api/entries', () => {
     it('should retrieve a list of entries', async () => {
       const entry = new EntryModel({
+          tenantId,
           participantId: participant._id,
           eventId: event._id,
           scannerId: adminUser._id,
@@ -141,6 +152,7 @@ describe('Entry Endpoints', () => {
   describe('GET /api/entries/:id', () => {
     it('should retrieve an entry by id', async () => {
       const entry = new EntryModel({
+          tenantId,
           participantId: participant._id,
           eventId: event._id,
           scannerId: adminUser._id,
@@ -161,6 +173,7 @@ describe('Entry Endpoints', () => {
   describe('DELETE /api/entries/:id', () => {
     it('should delete an entry successfully', async () => {
       const entry = new EntryModel({
+          tenantId,
           participantId: participant._id,
           eventId: event._id,
           scannerId: adminUser._id,
@@ -180,6 +193,7 @@ describe('Entry Endpoints', () => {
   describe('GET /api/entries/event/:eventId', () => {
     it('should retrieve entries for an event', async () => {
       const entry = new EntryModel({
+          tenantId,
           participantId: participant._id,
           eventId: event._id,
           scannerId: adminUser._id,
@@ -200,6 +214,7 @@ describe('Entry Endpoints', () => {
   describe('GET /api/entries/stats/:eventId', () => {
     it('should retrieve entry stats for an event', async () => {
         const entry = new EntryModel({
+            tenantId,
             participantId: participant._id,
             eventId: event._id,
             scannerId: adminUser._id,
@@ -221,6 +236,7 @@ describe('Entry Endpoints', () => {
   describe('GET /api/entries/check/:participantId/:eventId', () => {
     it('should check if participant entered an event', async () => {
         const entry = new EntryModel({
+            tenantId,
             participantId: participant._id,
             eventId: event._id,
             scannerId: adminUser._id,
@@ -241,6 +257,7 @@ describe('Entry Endpoints', () => {
   describe('GET /api/entries/stats', () => {
     it('should retrieve general entry stats', async () => {
         const entry = new EntryModel({
+            tenantId,
             participantId: participant._id,
             eventId: event._id,
             scannerId: adminUser._id,

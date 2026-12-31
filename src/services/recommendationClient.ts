@@ -2,6 +2,7 @@ export interface EntrySyncPayload {
   entry_id?: string;
   participant_id: string;
   event_id: string;
+  tenant_id?: string;
   entry_time?: string;
 }
 
@@ -152,14 +153,18 @@ class RecommendationClient {
     }
   }
 
-  async notifyParticipantRecompute(participantId: string): Promise<void> {
+  async notifyParticipantRecompute(
+    participantId: string,
+    tenantId?: string
+  ): Promise<void> {
     if (!this.isSyncEnabled()) {
       return;
     }
     try {
+      const qs = tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '';
       await this.requestJson(
         'POST',
-        `/api/profiles/participants/${encodeURIComponent(participantId)}/recompute`,
+        `/api/profiles/participants/${encodeURIComponent(participantId)}/recompute${qs}`,
         { timeoutMs: 5000 }
       );
     } catch (error) {
@@ -169,13 +174,14 @@ class RecommendationClient {
 
   async classifyEvent(
     eventId: string,
-    force = false
+    force = false,
+    tenantId?: string
   ): Promise<EventClassifyResult | null> {
     if (!this.isSyncEnabled()) {
       return null;
     }
     try {
-      return await this.classifyEventStrict(eventId, force);
+      return await this.classifyEventStrict(eventId, force, tenantId);
     } catch (error) {
       console.warn('Recommendation sync (classifyEvent) failed:', error);
       return null;
@@ -184,11 +190,16 @@ class RecommendationClient {
 
   async classifyEventStrict(
     eventId: string,
-    force = false
+    force = false,
+    tenantId?: string
   ): Promise<EventClassifyResult> {
+    const query = new URLSearchParams({ force: String(force) });
+    if (tenantId) {
+      query.set('tenant_id', tenantId);
+    }
     return this.requestJson<EventClassifyResult>(
       'POST',
-      `/api/events/${encodeURIComponent(eventId)}/classify?force=${force}`,
+      `/api/events/${encodeURIComponent(eventId)}/classify?${query.toString()}`,
       { timeoutMs: 75000 }
     );
   }
@@ -207,6 +218,7 @@ class RecommendationClient {
       top_k?: number;
       group_type?: string;
       exclude_checked_in?: boolean;
+      tenant_id?: string;
     } = {},
     authHeader?: string
   ): Promise<ParticipantRecommendation[]> {
@@ -219,6 +231,9 @@ class RecommendationClient {
     }
     if (params.exclude_checked_in !== undefined) {
       query.set('exclude_checked_in', String(params.exclude_checked_in));
+    }
+    if (params.tenant_id) {
+      query.set('tenant_id', params.tenant_id);
     }
     const qs = query.toString();
     const path = `/api/recommendations/events/${encodeURIComponent(eventId)}${qs ? `?${qs}` : ''}`;

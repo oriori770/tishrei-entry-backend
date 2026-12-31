@@ -2,6 +2,7 @@ import mongoose, { Schema, Document } from 'mongoose';
 import { Entry } from '../types';
 
 export interface EntryDocument extends Document {
+  tenantId: mongoose.Types.ObjectId;
   participantId: mongoose.Types.ObjectId;
   eventId: mongoose.Types.ObjectId;
   scannerId: mongoose.Types.ObjectId;
@@ -12,6 +13,11 @@ export interface EntryDocument extends Document {
 }
 
 const entrySchema = new Schema<EntryDocument>({
+  tenantId: {
+    type: Schema.Types.ObjectId,
+    ref: 'Tenant',
+    required: [true, 'מזהה ארגון הוא שדה חובה']
+  },
   participantId: {
     type: Schema.Types.ObjectId,
     ref: 'Participant',
@@ -44,16 +50,16 @@ const entrySchema = new Schema<EntryDocument>({
   toObject: { virtuals: true }
 });
 
-// Indexes for better performance
-entrySchema.index({ participantId: 1 });
-entrySchema.index({ eventId: 1 });
-entrySchema.index({ eventId: 1, entryTime: 1 });
-entrySchema.index({ scannerId: 1 });
-entrySchema.index({ entryTime: 1 });
+// Indexes for better performance and per-tenant isolation
+entrySchema.index({ tenantId: 1, participantId: 1 });
+entrySchema.index({ tenantId: 1, eventId: 1 });
+entrySchema.index({ tenantId: 1, eventId: 1, entryTime: 1 });
+entrySchema.index({ tenantId: 1, scannerId: 1 });
+entrySchema.index({ tenantId: 1, entryTime: 1 });
 
-// Ensure unique participant per event (one entry per participant per event)
+// Ensure unique participant per event within tenant
 entrySchema.index(
-  { participantId: 1, eventId: 1 }, 
+  { tenantId: 1, participantId: 1, eventId: 1 },
   { unique: true }
 );
 
@@ -67,6 +73,7 @@ entrySchema.pre('save', async function () {
   if (!this.isNew) return;
 
   const existingEntry = await mongoose.model('Entry').findOne({
+    tenantId: this.tenantId,
     participantId: this.participantId,
     eventId: this.eventId
   });

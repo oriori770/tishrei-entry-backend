@@ -1,12 +1,13 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { ParticipantModel } from '../models/Participant';
 import { ApiResponse, PaginationParams, PaginatedResponse } from '../types';
+import { TenantRequest } from '../middleware/tenant';
 
-export const getAllParticipantsWithPaginationAndSearch = async (req: Request, res: Response): Promise<void> => {
+export const getAllParticipantsWithPaginationAndSearch = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { page = 1, limit = 10, sortBy = 'createdAt', sortOrder = 'desc', search, isApproved } = req.query as PaginationParams & { search?: string; isApproved?: string };
 
-    const query: any = {};
+    const query: any = { tenantId: req.tenantId };
     
     if (isApproved !== undefined) {
       query.isApproved = isApproved === 'true';
@@ -61,7 +62,7 @@ export const getAllParticipantsWithPaginationAndSearch = async (req: Request, re
 
 
 
-export const getAllParticipants = async (req: Request, res: Response): Promise<void> => {
+export const getAllParticipants = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { sortBy = "createdAt", sortOrder = "desc", isApproved } = req.query as {
       sortBy?: string;
@@ -69,7 +70,7 @@ export const getAllParticipants = async (req: Request, res: Response): Promise<v
       isApproved?: string;
     };
 
-    const query: any = {};
+    const query: any = { tenantId: req.tenantId };
     if (isApproved !== undefined) {
       query.isApproved = isApproved === 'true';
     }
@@ -95,10 +96,10 @@ export const getAllParticipants = async (req: Request, res: Response): Promise<v
 };
 
 
-export const getParticipantById = async (req: Request, res: Response): Promise<void> => {
+export const getParticipantById = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const participant = await ParticipantModel.findById(id);
+    const participant = await ParticipantModel.findOne({ _id: id, tenantId: req.tenantId });
 
     if (!participant) {
       res.status(404).json({
@@ -121,27 +122,36 @@ export const getParticipantById = async (req: Request, res: Response): Promise<v
   }
 };
     
-export const createParticipant = async (req: Request, res: Response): Promise<void> => {
+export const createParticipant = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
+    const payload: Record<string, any> = { ...req.body };
+    delete payload.tenantId;
+
     // ניקוי כל השדות מסוג String מה-scheme
     Object.entries(ParticipantModel.schema.paths).forEach(([key, path]: [string, any]) => {
-      if (path.instance === 'String' && req.body[key]) {
-        req.body[key] = req.body[key].trim();
+      if (path.instance === 'String' && typeof payload[key] === 'string') {
+        payload[key] = payload[key].trim();
       }
     });
 
-    // בדיקה אם כבר קיים משתתף עם אותו אימייל
-    const existing = await ParticipantModel.findOne({ phone: req.body.phone });
+    // בדיקה אם כבר קיים משתתף עם אותו טלפון בארגון זה
+    const existing = await ParticipantModel.findOne({
+      tenantId: req.tenantId,
+      phone: payload.phone,
+    });
     if (existing) {
       res.status(409).json({
         success: false,
-        error: `משתתף עם האימייל "${req.body.phone}" כבר קיים במערכת`
+        error: `משתתף עם הטלפון "${payload.phone}" כבר קיים בארגון`
       });
       return;
     }
 
-    // יצירת משתתף חדש
-    const participant = new ParticipantModel(req.body);
+    // יצירת משתתף חדש משויך לארגון הפעיל
+    const participant = new ParticipantModel({
+      ...payload,
+      tenantId: req.tenantId,
+    });
     await participant.save();
 
     res.status(201).json({
@@ -169,12 +179,15 @@ export const createParticipant = async (req: Request, res: Response): Promise<vo
   }
 };
 
-export const updateParticipant = async (req: Request, res: Response): Promise<void> => {
+export const updateParticipant = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const participant = await ParticipantModel.findByIdAndUpdate(
-      id,
-      req.body,
+    const updatePayload = { ...req.body };
+    delete updatePayload.tenantId;
+
+    const participant = await ParticipantModel.findOneAndUpdate(
+      { _id: id, tenantId: req.tenantId },
+      updatePayload,
       { returnDocument: 'after', runValidators: true }
     );
 
@@ -218,10 +231,10 @@ export const updateParticipant = async (req: Request, res: Response): Promise<vo
   }
 };
 
-export const deleteParticipant = async (req: Request, res: Response): Promise<void> => {
+export const deleteParticipant = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const participant = await ParticipantModel.findByIdAndDelete(id);
+    const participant = await ParticipantModel.findOneAndDelete({ _id: id, tenantId: req.tenantId });
 
     if (!participant) {
       res.status(404).json({
@@ -244,10 +257,10 @@ export const deleteParticipant = async (req: Request, res: Response): Promise<vo
   }
 };
 
-export const getParticipantByBarcode = async (req: Request, res: Response): Promise<void> => {
+export const getParticipantByBarcode = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { barcode } = req.params;
-    const participant = await ParticipantModel.findOne({ barcode });
+    const participant = await ParticipantModel.findOne({ tenantId: req.tenantId, barcode });
 
     if (!participant) {
       res.status(404).json({

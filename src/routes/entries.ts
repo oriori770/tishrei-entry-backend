@@ -11,11 +11,13 @@ import {
   checkParticipantEntry
 } from '../controllers/entryController';
 import { authenticateToken, requireScanner, requireAdmin } from '../middleware/auth';
+import { resolveTenantContext } from '../middleware/tenant';
 
 const router = Router();
 
-// All routes require authentication
+// All routes require authentication and active tenant context
 router.use(authenticateToken);
+router.use(resolveTenantContext);
 
 // Scanner routes (accessible by scanner and admin)
 router.post('/', requireScanner, createEntry);

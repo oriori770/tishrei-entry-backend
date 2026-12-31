@@ -2,17 +2,25 @@ import request from 'supertest';
 import app from '../../index';
 import { ParticipantModel } from '../../models/Participant';
 import { UserModel } from '../../models/User';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
 import jwt from 'jsonwebtoken';
 
 describe('Participant Endpoints', () => {
   let token: string;
+  let tenantId: any;
 
   beforeEach(async () => {
     await ParticipantModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
 
     // Create admin user for token
     const adminUser = new UserModel({
+      tenantId,
       username: 'admin',
       password: 'password123',
       name: 'Admin',
@@ -22,7 +30,7 @@ describe('Participant Endpoints', () => {
     await adminUser.save();
 
     token = jwt.sign(
-      { userId: adminUser._id, role: adminUser.role },
+      { userId: adminUser._id, role: adminUser.role, tenantId: tenantId.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );
@@ -74,7 +82,7 @@ describe('Participant Endpoints', () => {
   describe('GET /api/participants', () => {
     it('should retrieve a list of participants', async () => {
       // Create test participant
-      const participant = new ParticipantModel(validParticipant);
+      const participant = new ParticipantModel({ ...validParticipant, tenantId });
       await participant.save();
 
       const res = await request(app)
@@ -91,7 +99,7 @@ describe('Participant Endpoints', () => {
   describe('GET /api/participants/barcode/:barcode', () => {
     it('should retrieve a participant by barcode', async () => {
       // Create test participant
-      const participant = new ParticipantModel(validParticipant);
+      const participant = new ParticipantModel({ ...validParticipant, tenantId });
       await participant.save();
 
       const res = await request(app)

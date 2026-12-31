@@ -4,6 +4,9 @@ import { UserModel } from '../../models/User';
 import { ParticipantModel } from '../../models/Participant';
 import { EventModel } from '../../models/Event';
 import { EntryModel } from '../../models/Entry';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
+import { clearTenantContextCache } from '../../mcp/ontology/contextLoader';
 import {
   OAUTH_ACCESS_TOKEN_PREFIX,
   OAUTH_REFRESH_TOKEN_PREFIX,
@@ -52,15 +55,22 @@ const createOAuthToken = async (
 
 describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
   let scannerUser: any;
+  let tenantId: any;
 
   beforeEach(async () => {
+    clearTenantContextCache();
     await OAuthTokenModel.deleteMany({});
     await EntryModel.deleteMany({});
     await ParticipantModel.deleteMany({});
     await EventModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
 
     scannerUser = await UserModel.create({
+      tenantId,
       username: 'mcpscanner',
       password: 'password123',
       name: 'סורק ראשי',
@@ -164,6 +174,7 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
       scannerMcpToken = created.rawAccessToken;
 
       event1 = await EventModel.create({
+        tenantId,
         name: 'התוועדות פתיחה',
         date: new Date('2026-09-20T18:00:00Z'),
         description: 'אירוע פתיחה מרכזי',
@@ -171,12 +182,14 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
       });
 
       await EventModel.create({
+        tenantId,
         name: 'שיעור בוקר',
         date: new Date('2026-09-21T08:00:00Z'),
         isActive: true,
       });
 
       const p1 = await ParticipantModel.create({
+        tenantId,
         name: 'שרה',
         family: 'כהן',
         phone: '0501111111',
@@ -187,6 +200,7 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
       });
 
       const p2 = await ParticipantModel.create({
+        tenantId,
         name: 'רבקה',
         family: 'לוי',
         phone: '0502222222',
@@ -197,6 +211,7 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
       });
 
       await EntryModel.create({
+        tenantId,
         participantId: p1._id,
         eventId: event1._id,
         scannerId: scannerUser._id,
@@ -205,6 +220,7 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
       });
 
       await EntryModel.create({
+        tenantId,
         participantId: p2._id,
         eventId: event1._id,
         scannerId: scannerUser._id,
@@ -236,7 +252,11 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
 
       expect(listRes.statusCode).toBe(200);
       const toolNames = listRes.body.result.tools.map((t: any) => t.name);
-      expect(toolNames).toEqual(['get_event_attendees']);
+      expect(toolNames).toEqual([
+        'get_tenant_context',
+        'query_entities',
+        'get_event_attendees',
+      ]);
     });
 
     it('hides get_event_attendees when token does not have read scope', async () => {
@@ -283,6 +303,7 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
 
     it('returns disambiguation list when multiple events match and error when none match', async () => {
       await EventModel.create({
+        tenantId,
         name: 'התוועדות נעילה',
         date: new Date('2026-09-22T20:00:00Z'),
         isActive: true,
@@ -319,6 +340,7 @@ describe('MCP /mcp Endpoint & get_event_attendees Tool', () => {
 
     it('strips write scope on /mcp after user role is downgraded from Admin to Scanner', async () => {
       const adminUser = await UserModel.create({
+        tenantId,
         username: 'mcpdowngrade',
         password: 'password123',
         name: 'מנהל זמני',

@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import { UserModel } from '../models/User';
+import { TenantModel } from '../models/Tenant';
 import {
   GoogleLoginCodeModel,
   hashGoogleLoginCode,
@@ -46,10 +47,34 @@ const timingSafeStringEqual = (a: string, b: string): boolean => {
 
 const signUserJwt = (user: any): string =>
   jwt.sign(
-    { userId: user._id, role: user.role },
+    {
+      userId: user._id,
+      role: user.role,
+      tenantId: user.tenantId ? user.tenantId.toString() : null,
+    },
     process.env.JWT_SECRET || 'fallback-secret',
     { expiresIn: process.env.JWT_EXPIRES_IN || '24h' } as any
   );
+
+const resolveUserTenant = async (user: any): Promise<{ tenant: any | null; error?: string }> => {
+  if (user.role === UserRole.SuperAdmin) {
+    const tenant = user.tenantId
+      ? await TenantModel.findById(user.tenantId)
+      : await TenantModel.findOne({ isActive: true }).sort({ createdAt: 1 });
+    return { tenant: tenant ? tenant.toObject() : null };
+  }
+
+  if (!user.tenantId) {
+    return { tenant: null, error: 'המשתמש אינו משויך לארגון. אנא צור קשר עם מנהל המערכת.' };
+  }
+
+  const tenant = await TenantModel.findById(user.tenantId);
+  if (!tenant || !tenant.isActive) {
+    return { tenant: null, error: 'הארגון שלך מושבת כרגע. אנא צור קשר עם מנהל המערכת.' };
+  }
+
+  return { tenant: tenant.toObject() };
+};
 
 const sanitizeUser = (user: any): any => {
   const userResponse = user.toObject() as any;
@@ -110,6 +135,15 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
+    const { tenant, error: tenantError } = await resolveUserTenant(user);
+    if (tenantError) {
+      res.status(403).json({
+        success: false,
+        error: tenantError
+      });
+      return;
+    }
+
     // Generate JWT token
     const token = signUserJwt(user);
 
@@ -120,7 +154,8 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
       success: true,
       data: {
         token,
-        user: userResponse
+        user: userResponse,
+        tenant
       },
       message: 'התחברות הצליחה'
     };
@@ -248,6 +283,15 @@ export const exchangeGoogleLoginCode = async (
       return;
     }
 
+    const { tenant, error: tenantError } = await resolveUserTenant(user);
+    if (tenantError) {
+      res.status(403).json({
+        success: false,
+        error: tenantError,
+      });
+      return;
+    }
+
     const token = signUserJwt(user);
     const userResponse = sanitizeUser(user);
 
@@ -256,6 +300,7 @@ export const exchangeGoogleLoginCode = async (
       data: {
         token,
         user: userResponse,
+        tenant,
       },
       message: 'התחברות הצליחה',
     };
@@ -322,22 +367,27 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    const { tenant, error: tenantError } = await resolveUserTenant(user);
+    if (tenantError) {
+      res.status(403).json({
+        success: false,
+        error: tenantError
+      });
+      return;
+    }
+
     // Generate JWT token
-    const token = jwt.sign(
-      { userId: user._id, role: user.role },
-      process.env.JWT_SECRET || 'fallback-secret',
-      { expiresIn: process.env.JWT_EXPIRES_IN || '24h' } as any
-    );
+    const token = signUserJwt(user);
 
     // Remove password from response
-    const userResponse = user.toObject() as any;
-    delete userResponse.password;
+    const userResponse = sanitizeUser(user);
 
     const response: ApiResponse<LoginResponse> = {
       success: true,
       data: {
         token,
-        user: userResponse
+        user: userResponse,
+        tenant
       },
       message: 'התחברות הצליחה'
     };

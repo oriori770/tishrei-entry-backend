@@ -9,6 +9,7 @@
     "start": "node dist/index.js",
     "test": "jest",
     "seed": "ts-node src/utils/seedData.ts",
+    "migrate:tenants": "ts-node src/scripts/migrateToMultiTenant.ts",
     "prepare": "husky"
   },
   "keywords": [

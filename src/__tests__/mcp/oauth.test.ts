@@ -6,6 +6,8 @@ import { UserModel } from '../../models/User';
 import { EventModel } from '../../models/Event';
 import { ParticipantModel } from '../../models/Participant';
 import { EntryModel } from '../../models/Entry';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
 import {
   OAUTH_ACCESS_TOKEN_PREFIX,
   OAUTH_REFRESH_TOKEN_PREFIX,
@@ -36,6 +38,7 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
   let scannerUser: any;
   let scannerJwt: string;
   let testEvent: any;
+  let tenantId: any;
 
   const geminiRedirectUri = 'https://oauth-redirect.googleusercontent.com/r/custom-mcp-test';
   const originalMcpPublicUrl = process.env.MCP_PUBLIC_URL;
@@ -52,8 +55,13 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
     await ParticipantModel.deleteMany({});
     await EventModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
 
     scannerUser = await UserModel.create({
+      tenantId,
       username: 'oauthscanner',
       password: 'password123',
       name: 'סורק גמיני',
@@ -63,12 +71,14 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
     scannerJwt = signJwt(scannerUser);
 
     testEvent = await EventModel.create({
+      tenantId,
       name: 'התוועדות ראש השנה',
       date: new Date('2026-09-12T19:00:00Z'),
       isActive: true,
     });
 
     const participant = await ParticipantModel.create({
+      tenantId,
       name: 'חיה',
       family: 'מושקא',
       phone: '0509998888',
@@ -79,6 +89,7 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
     });
 
     await EntryModel.create({
+      tenantId,
       participantId: participant._id,
       eventId: testEvent._id,
       scannerId: scannerUser._id,
@@ -583,6 +594,7 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
 
     it('allows owner to delete an OAuth connection and blocks another scanner', async () => {
       const otherScanner = await UserModel.create({
+        tenantId,
         username: 'oauthscanner2',
         password: 'password123',
         name: 'סורק אחר',
@@ -995,6 +1007,7 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
 
     it('strips write scope on refresh_token when an Admin is downgraded to Scanner', async () => {
       const adminUser = await UserModel.create({
+        tenantId,
         username: 'downgradeadmin',
         password: 'password123',
         name: 'מנהל לפני הורדה',
@@ -1066,6 +1079,7 @@ describe('MCP OAuth 2.1 (Gemini / Claude / ChatGPT Connectors)', () => {
         isActive: true,
       });
       const adminUser = await UserModel.create({
+        tenantId,
         username: 'regularadmin',
         password: 'password123',
         name: 'מנהל רגיל',

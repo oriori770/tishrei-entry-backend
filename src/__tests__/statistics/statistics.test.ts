@@ -1,6 +1,8 @@
 import request from 'supertest';
 import app from '../../index';
 import { UserModel } from '../../models/User';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
 import { statisticsService } from '../../services/statisticsService';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
@@ -13,8 +15,12 @@ describe('Statistics Endpoints', () => {
 
   beforeEach(async () => {
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
 
     adminUser = new UserModel({
+      tenantId: tenant._id,
       username: 'statadmin',
       password: 'password123',
       name: 'Stat Admin',
@@ -24,7 +30,7 @@ describe('Statistics Endpoints', () => {
     await adminUser.save();
 
     token = jwt.sign(
-      { userId: adminUser._id, role: adminUser.role },
+      { userId: adminUser._id, role: adminUser.role, tenantId: tenant._id.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );

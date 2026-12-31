@@ -1,13 +1,14 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { EventModel } from '../models/Event';
 import { ApiResponse, PaginationParams, PaginatedResponse } from '../types';
 import { recommendationClient } from '../services/recommendationClient';
+import { TenantRequest } from '../middleware/tenant';
 
-export const getAllEvents = async (req: Request, res: Response): Promise<void> => {
+export const getAllEvents = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { page = 1, limit = 100, sortBy = 'date', sortOrder = 'desc', isActive } = req.query as PaginationParams & { isActive?: string };
 
-    const query: any = {};
+    const query: any = { tenantId: req.tenantId };
     
     if (isActive !== undefined) {
       query.isActive = isActive === 'true';
@@ -49,10 +50,10 @@ export const getAllEvents = async (req: Request, res: Response): Promise<void> =
   }
 };
 
-export const getEventById = async (req: Request, res: Response): Promise<void> => {
+export const getEventById = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const event = await EventModel.findById(id);
+    const event = await EventModel.findOne({ _id: id, tenantId: req.tenantId });
 
     if (!event) {
       res.status(404).json({
@@ -75,9 +76,12 @@ export const getEventById = async (req: Request, res: Response): Promise<void> =
   }
 };
 
-export const createEvent = async (req: Request, res: Response): Promise<void> => {
+export const createEvent = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const payload = { ...req.body };
+    delete payload.tenantId;
+    payload.tenantId = req.tenantId;
+    payload.group_id = req.tenantId!.toString();
     if (payload.category && !payload.categorySource) {
       payload.categorySource = 'manual';
     }
@@ -86,7 +90,11 @@ export const createEvent = async (req: Request, res: Response): Promise<void> =>
     await event.save();
 
     if (!event.category) {
-      void recommendationClient.classifyEvent(event._id.toString(), false);
+      void recommendationClient.classifyEvent(
+        event._id.toString(),
+        false,
+        req.tenantId!.toString()
+      );
     }
 
     res.status(201).json({
@@ -113,16 +121,18 @@ export const createEvent = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const updateEvent = async (req: Request, res: Response): Promise<void> => {
+export const updateEvent = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const payload = { ...req.body };
+    delete payload.tenantId;
+    delete payload.group_id;
     if (payload.category !== undefined) {
       payload.categorySource = payload.category ? 'manual' : 'ai';
     }
 
-    const event = await EventModel.findByIdAndUpdate(
-      id,
+    const event = await EventModel.findOneAndUpdate(
+      { _id: id, tenantId: req.tenantId },
       payload,
       { returnDocument: 'after', runValidators: true }
     );
@@ -138,11 +148,14 @@ export const updateEvent = async (req: Request, res: Response): Promise<void> =>
     const metadataChanged =
       payload.name !== undefined ||
       payload.description !== undefined ||
-      payload.date !== undefined ||
-      payload.group_id !== undefined;
+      payload.date !== undefined;
 
     if (!event.category || (metadataChanged && event.categorySource !== 'manual')) {
-      void recommendationClient.classifyEvent(event._id.toString(), true);
+      void recommendationClient.classifyEvent(
+        event._id.toString(),
+        true,
+        req.tenantId!.toString()
+      );
     }
 
     res.status(200).json({
@@ -169,10 +182,10 @@ export const updateEvent = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const deleteEvent = async (req: Request, res: Response): Promise<void> => {
+export const deleteEvent = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const event = await EventModel.findByIdAndDelete(id);
+    const event = await EventModel.findOneAndDelete({ _id: id, tenantId: req.tenantId });
 
     if (!event) {
       res.status(404).json({
@@ -195,9 +208,9 @@ export const deleteEvent = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const getActiveEvents = async (req: Request, res: Response): Promise<void> => {
+export const getActiveEvents = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
-    const events = await EventModel.find({ isActive: true }).sort({ date: 1 });
+    const events = await EventModel.find({ tenantId: req.tenantId, isActive: true }).sort({ date: 1 });
 
     res.status(200).json({
       success: true,
@@ -212,10 +225,10 @@ export const getActiveEvents = async (req: Request, res: Response): Promise<void
   }
 };
 
-export const toggleEventStatus = async (req: Request, res: Response): Promise<void> => {
+export const toggleEventStatus = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const event = await EventModel.findById(id);
+    const event = await EventModel.findOne({ _id: id, tenantId: req.tenantId });
 
     if (!event) {
       res.status(404).json({

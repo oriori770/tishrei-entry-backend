@@ -6,6 +6,8 @@ import { EntryModel } from '../../models/Entry';
 import { EventModel } from '../../models/Event';
 import { ParticipantModel } from '../../models/Participant';
 import { UserModel } from '../../models/User';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
 import { GroupType, UserRole } from '../../types';
 import { recommendationClient } from '../../services/recommendationClient';
 
@@ -13,6 +15,7 @@ describe('Recommendation Service Sync Hooks', () => {
   let adminToken: string;
   let participant: any;
   let event: any;
+  let tenantId: any;
 
   const prevUrl = process.env.RECOMMENDATION_SERVICE_URL;
   const prevSecret = process.env.INTERNAL_SERVICE_SECRET;
@@ -23,12 +26,17 @@ describe('Recommendation Service Sync Hooks', () => {
     await ParticipantModel.deleteMany({});
     await EventModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
 
     process.env.RECOMMENDATION_SERVICE_URL = 'http://rec-test.local:8001';
     process.env.INTERNAL_SERVICE_SECRET = 'test-internal-secret';
     process.env.RECOMMENDATION_SYNC_ENABLED = 'true';
 
     const adminUser = await UserModel.create({
+      tenantId,
       username: 'syncadmin',
       password: 'password123',
       name: 'Sync Admin',
@@ -37,12 +45,13 @@ describe('Recommendation Service Sync Hooks', () => {
     });
 
     adminToken = jwt.sign(
-      { userId: adminUser._id, role: adminUser.role },
+      { userId: adminUser._id, role: adminUser.role, tenantId: tenantId.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );
 
     participant = await ParticipantModel.create({
+      tenantId,
       name: 'ישראל',
       family: 'ישראלי',
       groupType: GroupType.ApartmentPlusPrograms,
@@ -52,6 +61,7 @@ describe('Recommendation Service Sync Hooks', () => {
     });
 
     event = await EventModel.create({
+      tenantId,
       name: 'כנס ראש השנה',
       date: new Date(),
       isActive: true,
@@ -110,6 +120,7 @@ describe('Recommendation Service Sync Hooks', () => {
 
   it('calls notifyParticipantRecompute on entry deletion', async () => {
     const entry = await EntryModel.create({
+      tenantId,
       participantId: participant._id,
       eventId: event._id,
       scannerId: participant._id,
@@ -129,7 +140,7 @@ describe('Recommendation Service Sync Hooks', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls[0][0]).toBe(
-      `http://rec-test.local:8001/api/profiles/participants/${participant._id}/recompute`
+      `http://rec-test.local:8001/api/profiles/participants/${participant._id}/recompute?tenant_id=${tenantId.toString()}`
     );
   });
 
@@ -175,17 +186,25 @@ describe('Recommendation Service Sync Hooks', () => {
 describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
   let adminToken: string;
   let scannerToken: string;
+  let tenantId: any;
+  let proxyEvent: any;
 
   const prevUrl = process.env.RECOMMENDATION_SERVICE_URL;
   const prevSecret = process.env.INTERNAL_SERVICE_SECRET;
 
   beforeEach(async () => {
+    await EventModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
 
     process.env.RECOMMENDATION_SERVICE_URL = 'http://rec-test.local:8001';
     process.env.INTERNAL_SERVICE_SECRET = 'test-internal-secret';
 
     const adminUser = await UserModel.create({
+      tenantId,
       username: 'proxyadmin',
       password: 'password123',
       name: 'Proxy Admin',
@@ -194,6 +213,7 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
     });
 
     const scannerUser = await UserModel.create({
+      tenantId,
       username: 'proxyscanner',
       password: 'password123',
       name: 'Proxy Scanner',
@@ -201,14 +221,21 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
       isActive: true,
     });
 
+    proxyEvent = await EventModel.create({
+      tenantId,
+      name: 'אירוע פרוקסי',
+      date: new Date(),
+      isActive: true,
+    });
+
     adminToken = jwt.sign(
-      { userId: adminUser._id, role: adminUser.role },
+      { userId: adminUser._id, role: adminUser.role, tenantId: tenantId.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );
 
     scannerToken = jwt.sign(
-      { userId: scannerUser._id, role: scannerUser.role },
+      { userId: scannerUser._id, role: scannerUser.role, tenantId: tenantId.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );
@@ -245,7 +272,7 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
   });
 
   it('proxies POST /api/recommendations/events/:eventId and forwards query params', async () => {
-    const eventId = new mongoose.Types.ObjectId().toString();
+    const eventId = proxyEvent._id.toString();
     const mockRecs = [
       {
         participant_id: 'p1',
@@ -270,12 +297,12 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
     expect(res.body.data).toEqual(mockRecs);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls[0][0]).toBe(
-      `http://rec-test.local:8001/api/recommendations/events/${eventId}?top_k=15&exclude_checked_in=true`
+      `http://rec-test.local:8001/api/recommendations/events/${eventId}?top_k=15&exclude_checked_in=true&tenant_id=${tenantId.toString()}`
     );
   });
 
   it('accepts JSON "null" body sent by axios.post(url, null) without SyntaxError', async () => {
-    const eventId = new mongoose.Types.ObjectId().toString();
+    const eventId = proxyEvent._id.toString();
     jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
       json: async () => [],
@@ -293,7 +320,7 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
   });
 
   it('returns friendly Hebrew 400 error on malformed JSON body', async () => {
-    const eventId = new mongoose.Types.ObjectId().toString();
+    const eventId = proxyEvent._id.toString();
 
     const res = await request(app)
       .post(`/api/recommendations/events/${eventId}`)
@@ -307,7 +334,7 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
   });
 
   it('returns 503 when recommendation service is unreachable', async () => {
-    const eventId = new mongoose.Types.ObjectId().toString();
+    const eventId = proxyEvent._id.toString();
     jest.spyOn(global, 'fetch').mockRejectedValue(new Error('ECONNREFUSED'));
 
     const res = await request(app)
@@ -319,7 +346,7 @@ describe('Recommendation BFF Proxy Routes (/api/recommendations)', () => {
   });
 
   it('proxies GET /categories, POST /events/:id/classify, and POST /backfill', async () => {
-    const eventId = new mongoose.Types.ObjectId().toString();
+    const eventId = proxyEvent._id.toString();
     const fetchSpy = jest
       .spyOn(global, 'fetch')
       .mockResolvedValueOnce({

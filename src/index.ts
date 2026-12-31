@@ -5,9 +5,11 @@ import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import { connectDB } from "./config/database";
 import { bootstrapSuperAdmin } from "./utils/bootstrapAdmin";
+import { ensureMultiTenantMigration } from "./scripts/migrateToMultiTenant";
 import seedUsers from "./utils/seedData";
 // Import routes
 import authRoutes from "./routes/auth";
+import tenantRoutes from "./routes/tenants";
 import participantRoutes from "./routes/participants";
 import eventRoutes from "./routes/events";
 import entryRoutes from "./routes/entries";
@@ -102,6 +104,7 @@ const mcpAllowedHeaders = [
   "Content-Type",
   "Authorization",
   "X-Requested-With",
+  "X-Tenant-Id",
   "Accept",
   "Mcp-Session-Id",
   "MCP-Protocol-Version",
@@ -195,6 +198,7 @@ app.get("/health", (req, res) => {
 
 // API routes
 app.use("/api/auth", authRoutes);
+app.use("/api/tenants", tenantRoutes);
 app.use("/api/participants", participantRoutes);
 app.use("/api/events", eventRoutes);
 app.use("/api/entries", entryRoutes);
@@ -248,6 +252,7 @@ const startServer = async () => {
     // Connect to database
     await connectDB();
     await bootstrapSuperAdmin();
+    await ensureMultiTenantMigration();
     //await seedUsers();
 
     // Start listening

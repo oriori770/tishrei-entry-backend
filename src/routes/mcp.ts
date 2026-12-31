@@ -26,7 +26,7 @@ router.post('/', async (req: McpAuthenticatedRequest, res: Response): Promise<vo
     return;
   }
 
-  const server = createMcpServer(req.mcpAuth);
+  const server = await createMcpServer(req.mcpAuth);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined, // Stateless mode
     enableJsonResponse: true,

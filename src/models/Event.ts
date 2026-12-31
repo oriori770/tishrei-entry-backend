@@ -2,6 +2,7 @@ import mongoose, { Schema, Document } from 'mongoose';
 import { Event } from '../types';
 
 export interface EventDocument extends Document {
+  tenantId: mongoose.Types.ObjectId;
   name: string;
   date: Date;
   description?: string;
@@ -18,6 +19,11 @@ export interface EventDocument extends Document {
 }
 
 const eventSchema = new Schema<EventDocument>({
+  tenantId: {
+    type: Schema.Types.ObjectId,
+    ref: 'Tenant',
+    required: [true, 'מזהה ארגון הוא שדה חובה']
+  },
   name: {
     type: String,
     required: [true, 'שם האירוע הוא שדה חובה'],
@@ -57,10 +63,17 @@ const eventSchema = new Schema<EventDocument>({
   toObject: { virtuals: true }
 });
 
+// Keep group_id synced with tenantId for seamless compatibility with recommendation service
+eventSchema.pre('validate', function () {
+  if (this.tenantId && !this.group_id) {
+    this.group_id = this.tenantId.toString();
+  }
+});
+
 // Indexes
-eventSchema.index({ date: 1 });
-eventSchema.index({ isActive: 1 });
-eventSchema.index({ name: 1 });
+eventSchema.index({ tenantId: 1, date: 1 });
+eventSchema.index({ tenantId: 1, isActive: 1 });
+eventSchema.index({ tenantId: 1, name: 1 });
 
 // Virtual for formatted date
 eventSchema.virtual('formattedDate').get(function() {

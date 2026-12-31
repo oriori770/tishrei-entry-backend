@@ -2,6 +2,8 @@ import request from 'supertest';
 import { OAuth2Client } from 'google-auth-library';
 import app from '../../index'; // Assuming we exported the app
 import { UserModel } from '../../models/User';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
 import {
   GoogleLoginCodeModel,
   hashGoogleLoginCode,
@@ -10,25 +12,32 @@ import { UserRole } from '../../types';
 import jwt from 'jsonwebtoken';
 
 describe('Auth Endpoints', () => {
+  let tenantId: any;
+
   beforeEach(async () => {
     await GoogleLoginCodeModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  const validUser = {
+  const getValidUser = () => ({
+    tenantId,
     username: 'testadmin',
     password: 'password123',
     name: 'Admin User',
     role: UserRole.Admin,
     isActive: true,
-  };
+  });
 
   describe('POST /api/auth/login', () => {
     it('should login successfully with valid credentials', async () => {
+      const validUser = getValidUser();
       // Create user directly via model
       const user = new UserModel(validUser);
       await user.save();
@@ -43,11 +52,13 @@ describe('Auth Endpoints', () => {
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data).toHaveProperty('token');
+      expect(res.body.data).toHaveProperty('tenant');
       expect(res.body.data.user).toHaveProperty('username', validUser.username.toLowerCase());
       expect(res.body.data.user).not.toHaveProperty('password');
     });
 
     it('should fail with missing fields', async () => {
+      const validUser = getValidUser();
       const res = await request(app)
         .post('/api/auth/login')
         .send({
@@ -60,6 +71,7 @@ describe('Auth Endpoints', () => {
     });
 
     it('should fail with wrong password', async () => {
+      const validUser = getValidUser();
       const user = new UserModel(validUser);
       await user.save();
 
@@ -76,6 +88,7 @@ describe('Auth Endpoints', () => {
     });
 
     it('should fail if user is not active', async () => {
+      const validUser = getValidUser();
       const user = new UserModel({ ...validUser, isActive: false });
       await user.save();
 
@@ -94,11 +107,12 @@ describe('Auth Endpoints', () => {
 
   describe('GET /api/auth/profile', () => {
     it('should retrieve profile with a valid token', async () => {
+      const validUser = getValidUser();
       const user = new UserModel(validUser);
       await user.save();
 
       const token = jwt.sign(
-        { userId: user._id, role: user.role },
+        { userId: user._id, role: user.role, tenantId: tenantId.toString() },
         process.env.JWT_SECRET || 'test-secret',
         { expiresIn: '1h' } as any
       );
@@ -159,7 +173,7 @@ describe('Auth Endpoints', () => {
 
     it('accepts accounts.google.com Origin, issues a single-use google_code, and exchanges it once', async () => {
       const user = await UserModel.create({
-        ...validUser,
+        ...getValidUser(),
         email: 'googleuser@example.com',
       });
 
@@ -222,7 +236,7 @@ describe('Auth Endpoints', () => {
       ).toContain('משתמש לא נמצא במערכת');
 
       await UserModel.create({
-        ...validUser,
+        ...getValidUser(),
         username: 'inactivegoogle',
         email: 'inactive@example.com',
         isActive: false,
@@ -249,7 +263,7 @@ describe('Auth Endpoints', () => {
 
     it('rejects expired or invalid google_code on exchange', async () => {
       const user = await UserModel.create({
-        ...validUser,
+        ...getValidUser(),
         email: 'expired@example.com',
       });
 

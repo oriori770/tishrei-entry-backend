@@ -1,12 +1,13 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { UserModel } from '../models/User';
 import { ApiResponse, PaginationParams, PaginatedResponse, UserRole } from '../types';
+import { TenantRequest } from '../middleware/tenant';
 
-export const getAllUsers = async (req: Request, res: Response): Promise<void> => {
+export const getAllUsers = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { page = 1, limit = 10, sortBy = 'createdAt', sortOrder = 'desc', role, isActive } = req.query as PaginationParams & { role?: string; isActive?: string };
 
-    const query: any = {};
+    const query: any = { tenantId: req.tenantId };
     
     if (role) {
       query.role = role;
@@ -52,10 +53,14 @@ export const getAllUsers = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const getUserById = async (req: Request, res: Response): Promise<void> => {
+export const getUserById = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const user = await UserModel.findById(id).select('-password');
+    const isSelfSuperAdmin =
+      req.user?.role === UserRole.SuperAdmin && req.user?._id?.toString() === id;
+    const user = isSelfSuperAdmin
+      ? await UserModel.findById(id).select('-password')
+      : await UserModel.findOne({ _id: id, tenantId: req.tenantId }).select('-password');
 
     if (!user) {
       res.status(404).json({
@@ -78,9 +83,9 @@ export const getUserById = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const createUser = async (req: Request, res: Response): Promise<void> => {
+export const createUser = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
-    const creatorRole = (req as any).user?.role;
+    const creatorRole = req.user?.role;
     const requestedRole = req.body.role || UserRole.Scanner;
 
     // מנהל רגיל רשאי ליצור סורקים בלבד
@@ -102,8 +107,12 @@ export const createUser = async (req: Request, res: Response): Promise<void> => 
       }
     }
 
+    const userData = { ...req.body };
+    delete userData.tenantId;
+
     const user = new UserModel({
-      ...req.body,
+      ...userData,
+      tenantId: req.tenantId,
       role: requestedRole
     });
     await user.save();
@@ -144,11 +153,15 @@ export const createUser = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
-export const updateUser = async (req: Request, res: Response): Promise<void> => {
+export const updateUser = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const currentUser = (req as any).user;
-    const targetUser = await UserModel.findById(id);
+    const currentUser = req.user;
+    const isSelfSuperAdmin =
+      currentUser.role === UserRole.SuperAdmin && currentUser._id.toString() === id;
+    const targetUser = isSelfSuperAdmin
+      ? await UserModel.findById(id)
+      : await UserModel.findOne({ _id: id, tenantId: req.tenantId });
 
     if (!targetUser) {
       res.status(404).json({
@@ -178,6 +191,7 @@ export const updateUser = async (req: Request, res: Response): Promise<void> => 
 
     const updateData = { ...req.body };
     delete updateData.password;
+    delete updateData.tenantId;
 
     // שינוי תפקיד
     if (updateData.role && updateData.role !== targetUser.role) {
@@ -242,11 +256,11 @@ export const updateUser = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
-export const deleteUser = async (req: Request, res: Response): Promise<void> => {
+export const deleteUser = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const currentUser = (req as any).user;
-    const targetUser = await UserModel.findById(id);
+    const currentUser = req.user;
+    const targetUser = await UserModel.findOne({ _id: id, tenantId: req.tenantId });
 
     if (!targetUser) {
       res.status(404).json({
@@ -274,7 +288,7 @@ export const deleteUser = async (req: Request, res: Response): Promise<void> => 
       return;
     }
 
-    await UserModel.findByIdAndDelete(id);
+    await UserModel.findOneAndDelete({ _id: id, tenantId: req.tenantId });
 
     res.status(200).json({
       success: true,
@@ -289,11 +303,11 @@ export const deleteUser = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
-export const toggleUserStatus = async (req: Request, res: Response): Promise<void> => {
+export const toggleUserStatus = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const currentUser = (req as any).user;
-    const user = await UserModel.findById(id);
+    const currentUser = req.user;
+    const user = await UserModel.findOne({ _id: id, tenantId: req.tenantId });
 
     if (!user) {
       res.status(404).json({
@@ -341,11 +355,12 @@ export const toggleUserStatus = async (req: Request, res: Response): Promise<voi
   }
 };
 
-export const getScanners = async (req: Request, res: Response): Promise<void> => {
+export const getScanners = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
-    const scanners = await UserModel.find({ 
-      role: { $in: [UserRole.Scanner, UserRole.Admin, UserRole.SuperAdmin] },
-      isActive: true 
+    const scanners = await UserModel.find({
+      tenantId: req.tenantId,
+      role: { $in: [UserRole.Scanner, UserRole.Admin] },
+      isActive: true
     }).select('-password');
 
     res.status(200).json({
@@ -361,11 +376,11 @@ export const getScanners = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const resetUserPassword = async (req: Request, res: Response): Promise<void> => {
+export const resetUserPassword = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { newPassword } = req.body;
-    const currentUser = (req as any).user;
+    const currentUser = req.user;
 
     if (!newPassword || newPassword.length < 6) {
       res.status(400).json({
@@ -375,7 +390,7 @@ export const resetUserPassword = async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    const user = await UserModel.findById(id);
+    const user = await UserModel.findOne({ _id: id, tenantId: req.tenantId });
     if (!user) {
       res.status(404).json({
         success: false,

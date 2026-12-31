@@ -1,10 +1,13 @@
-import { Request, Response } from "express";
+import { Response } from "express";
 import { statisticsService, EventEntry, EntryBucket, AttendanceResult } from "../services/statisticsService";
+import { TenantRequest } from "../middleware/tenant";
 
-
-export const getEventEntries = async (req: Request, res: Response): Promise<void> => {
+export const getEventEntries = async (req: TenantRequest, res: Response): Promise<void> => {
     try {
-      const entries: EventEntry[] = await statisticsService.getEventEntries(req.params.eventId);
+      const entries: EventEntry[] = await statisticsService.getEventEntries(
+        req.params.eventId,
+        req.tenantId!
+      );
       res.json(entries);
     } catch (err: any) {
       if (err.message === "Invalid eventId") {
@@ -16,9 +19,9 @@ export const getEventEntries = async (req: Request, res: Response): Promise<void
     }
   };
 
-export const getAllEntriesByBucket = async (_req: Request, res: Response): Promise<void> => {
+export const getAllEntriesByBucket = async (req: TenantRequest, res: Response): Promise<void> => {
     try {
-      const buckets: EntryBucket[] = await statisticsService.getAllEntriesByBucket();
+      const buckets: EntryBucket[] = await statisticsService.getAllEntriesByBucket(req.tenantId!);
       res.json(buckets);
     } catch (err) {
       console.error(err);
@@ -26,9 +29,12 @@ export const getAllEntriesByBucket = async (_req: Request, res: Response): Promi
     }
   };
 
-export const getEventAttendance = async (req: Request, res: Response): Promise<void> => {
+export const getEventAttendance = async (req: TenantRequest, res: Response): Promise<void> => {
     try {
-      const result: AttendanceResult = await statisticsService.getEventAttendance(req.params.eventId);
+      const result: AttendanceResult = await statisticsService.getEventAttendance(
+        req.params.eventId,
+        req.tenantId!
+      );
       res.json(result);
     } catch (error: any) {
       if (error.message === "Event not found") {
@@ -40,9 +46,9 @@ export const getEventAttendance = async (req: Request, res: Response): Promise<v
     }
   };
 
-export const getEventsAttendance = async (_req: Request, res: Response): Promise<void> => {
+export const getEventsAttendance = async (req: TenantRequest, res: Response): Promise<void> => {
     try {
-      const results: AttendanceResult[] = await statisticsService.getEventsAttendance();
+      const results: AttendanceResult[] = await statisticsService.getEventsAttendance(req.tenantId!);
       res.json(results);
     } catch (error) {
       console.error(error);

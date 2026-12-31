@@ -7,6 +7,7 @@ import {
   hashOAuthValue,
 } from '../models/OAuth';
 import { UserModel } from '../models/User';
+import { TenantModel } from '../models/Tenant';
 import { McpAuthContext, McpScope, UserRole } from '../types';
 import {
   getMcpResourceUrl,
@@ -40,7 +41,8 @@ const resolveAuthenticatedUser = async (
   res: Response,
   userId: any,
   tokenId: string,
-  scopes: McpScope[]
+  scopes: McpScope[],
+  tokenTenantId?: any
 ): Promise<boolean> => {
   const user = await UserModel.findById(userId).select('-password');
   if (!user || !user.isActive) {
@@ -54,11 +56,47 @@ const resolveAuthenticatedUser = async (
   const userObj = user.toObject() as any;
   delete userObj.password;
 
+  const userTenantId = user.tenantId ? user.tenantId.toString() : null;
+  const boundTokenTenantId = tokenTenantId ? tokenTenantId.toString() : null;
+  let effectiveTenantId: string | null = null;
+
+  if (user.role === UserRole.SuperAdmin) {
+    // If SuperAdmin explicitly bound this MCP token to a specific tenant, enforce that tenant lock!
+    if (boundTokenTenantId) {
+      const tenant = await TenantModel.findById(boundTokenTenantId).select('isActive');
+      if (!tenant || !tenant.isActive) {
+        sendUnauthorized(req, res, 'הארגון המשויך לחיבור זה אינו פעיל או לא נמצא');
+        return false;
+      }
+      effectiveTenantId = boundTokenTenantId;
+    } else if (userTenantId) {
+      effectiveTenantId = userTenantId;
+    } else {
+      effectiveTenantId = null;
+    }
+  } else {
+    if (!userTenantId) {
+      sendUnauthorized(req, res, 'המשתמש אינו משויך לארגון');
+      return false;
+    }
+    if (boundTokenTenantId && boundTokenTenantId !== userTenantId) {
+      sendUnauthorized(req, res, 'הטוקן משויך לארגון אחר ואינו תקף עוד');
+      return false;
+    }
+    const tenant = await TenantModel.findById(userTenantId).select('isActive');
+    if (!tenant || !tenant.isActive) {
+      sendUnauthorized(req, res, 'הארגון אינו פעיל או לא נמצא');
+      return false;
+    }
+    effectiveTenantId = userTenantId;
+  }
+
   req.mcpAuth = {
     user: {
       ...userObj,
       _id: user._id.toString(),
     },
+    tenantId: effectiveTenantId,
     tokenId,
     scopes: effectiveScopes,
   };
@@ -135,7 +173,8 @@ export const authenticateMcpToken = async (
         res,
         oauthTokenDoc.userId,
         `oauth:${oauthTokenDoc._id.toString()}`,
-        oauthTokenDoc.scopes
+        oauthTokenDoc.scopes,
+        oauthTokenDoc.tenantId
       );
       if (ok) next();
       return;

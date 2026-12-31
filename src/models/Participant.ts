@@ -1,14 +1,14 @@
 import mongoose, { Schema, Document } from 'mongoose';
-import { GroupType } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface Participant {
+  tenantId: mongoose.Types.ObjectId;
   name: string;
   family: string;
   barcode: string;
   phone: string;
   city?: string;
-  groupType: GroupType;
+  groupType: string;
   isApproved: boolean;
   createdAt?: Date;
   updatedAt?: Date;
@@ -18,6 +18,11 @@ export interface ParticipantDocument extends Participant, Document {
 }
 
 const participantSchema = new Schema<ParticipantDocument>({
+  tenantId: {
+    type: Schema.Types.ObjectId,
+    ref: 'Tenant',
+    required: [true, 'מזהה ארגון הוא שדה חובה']
+  },
   name: {
     type: String,
     required: [true, 'שם הוא שדה חובה'],
@@ -44,8 +49,8 @@ const participantSchema = new Schema<ParticipantDocument>({
   },
   groupType: {
     type: String,
-    //enum: Object.values(GroupType),
-    required: [true, 'סוג קבוצה הוא שדה חובה']
+    required: [true, 'סוג קבוצה הוא שדה חובה'],
+    trim: true
   },
   isApproved: {
     type: Boolean,
@@ -57,9 +62,10 @@ const participantSchema = new Schema<ParticipantDocument>({
   toObject: { virtuals: true }
 });
 
-// Indexes for better performance
-participantSchema.index({ phone: 1 }, { unique: true });
-participantSchema.index({ isApproved: 1 });
+// Indexes for better performance and per-tenant uniqueness
+participantSchema.index({ tenantId: 1, phone: 1 }, { unique: true });
+participantSchema.index({ tenantId: 1, isApproved: 1 });
+participantSchema.index({ tenantId: 1, groupType: 1 });
 
 // Virtual for full name
 participantSchema.virtual('fullName').get(function() {

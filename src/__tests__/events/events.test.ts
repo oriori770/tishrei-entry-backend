@@ -2,18 +2,26 @@ import request from 'supertest';
 import app from '../../index';
 import { EventModel } from '../../models/Event';
 import { UserModel } from '../../models/User';
+import { TenantModel } from '../../models/Tenant';
+import { createTestTenant } from '../helpers/tenantHelper';
 import jwt from 'jsonwebtoken';
 
 describe('Event Endpoints', () => {
   let adminToken: string;
   let scannerToken: string;
+  let tenantId: any;
 
   beforeEach(async () => {
     await EventModel.deleteMany({});
     await UserModel.deleteMany({});
+    await TenantModel.deleteMany({});
+
+    const tenant = await createTestTenant();
+    tenantId = tenant._id;
 
     // Create admin user for token
     const adminUser = new UserModel({
+      tenantId,
       username: 'admin',
       password: 'password123',
       name: 'Admin',
@@ -23,13 +31,14 @@ describe('Event Endpoints', () => {
     await adminUser.save();
 
     adminToken = jwt.sign(
-      { userId: adminUser._id, role: adminUser.role },
+      { userId: adminUser._id, role: adminUser.role, tenantId: tenantId.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );
 
     // Create scanner user for token
     const scannerUser = new UserModel({
+      tenantId,
       username: 'scanner',
       password: 'password123',
       name: 'Scanner',
@@ -39,7 +48,7 @@ describe('Event Endpoints', () => {
     await scannerUser.save();
 
     scannerToken = jwt.sign(
-      { userId: scannerUser._id, role: scannerUser.role },
+      { userId: scannerUser._id, role: scannerUser.role, tenantId: tenantId.toString() },
       process.env.JWT_SECRET || 'test-secret',
       { expiresIn: '1h' } as any
     );
@@ -77,7 +86,7 @@ describe('Event Endpoints', () => {
 
   describe('GET /api/events', () => {
     it('should retrieve a list of events', async () => {
-      const event = new EventModel(validEvent);
+      const event = new EventModel({ ...validEvent, tenantId });
       await event.save();
 
       const res = await request(app)
@@ -93,10 +102,11 @@ describe('Event Endpoints', () => {
 
   describe('GET /api/events/active', () => {
     it('should retrieve only active events', async () => {
-      const activeEvent = new EventModel(validEvent);
+      const activeEvent = new EventModel({ ...validEvent, tenantId });
       await activeEvent.save();
 
       const inactiveEvent = new EventModel({
+        tenantId,
         name: 'Inactive Event',
         date: new Date().toISOString(),
         isActive: false

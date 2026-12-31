@@ -2,11 +2,17 @@ import mongoose, { Schema, Document } from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { User, UserRole } from '../types';
 
-export interface UserDocument extends Omit<User, '_id'>, Document {
+export interface UserDocument extends Omit<User, '_id' | 'tenantId'>, Document {
+  tenantId?: mongoose.Types.ObjectId | null;
   comparePassword(candidatePassword: string): Promise<boolean>;
 }
 
 const userSchema = new Schema<UserDocument>({
+  tenantId: {
+    type: Schema.Types.ObjectId,
+    ref: 'Tenant',
+    default: null,
+  },
   username: {
     type: String,
     required: [true, 'שם משתמש הוא שדה חובה'],
@@ -67,6 +73,8 @@ const userSchema = new Schema<UserDocument>({
 // Indexes
 userSchema.index({ role: 1 });
 userSchema.index({ isActive: 1 });
+userSchema.index({ tenantId: 1, role: 1 });
+userSchema.index({ tenantId: 1, isActive: 1 });
 
 // Hash password before saving
 userSchema.pre('save', async function () {

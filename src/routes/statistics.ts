@@ -6,11 +6,13 @@ import {
   getEventEntries
 } from '../controllers/statisticsController';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
+import { resolveTenantContext } from '../middleware/tenant';
 
 const router = Router();
 
-// כל המסלולים דורשים התחברות
+// כל המסלולים דורשים התחברות והקשר ארגון
 router.use(authenticateToken);
+router.use(resolveTenantContext);
 
 // סטטיסטיקות נוכחות
 router.get('/event/:eventId', requireAdmin, getEventAttendance); // נוכחות לאירוע מסוים

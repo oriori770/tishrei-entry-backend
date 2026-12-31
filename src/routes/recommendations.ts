@@ -6,10 +6,12 @@ import {
   triggerBackfill,
 } from '../controllers/recommendationController';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
+import { resolveTenantContext } from '../middleware/tenant';
 
 const router = Router();
 
 router.use(authenticateToken);
+router.use(resolveTenantContext);
 
 // GET /api/recommendations/categories
 router.get('/categories', getCategories);

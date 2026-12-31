@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { EntryModel } from '../../models/Entry';
 import { EventModel } from '../../models/Event';
 import { McpAuthContext, UserRole } from '../../types';
+import { isFieldHidden } from '../ontology/contextLoader';
+import { TenantContext } from '../ontology/types';
 
 const ALLOWED_ROLES: UserRole[] = [
   UserRole.SuperAdmin,
@@ -25,7 +27,8 @@ const formatEventSummary = (event: any) => ({
 
 export const registerGetEventAttendeesTool = (
   server: McpServer,
-  authContext: McpAuthContext
+  authContext: McpAuthContext,
+  tenantContext?: TenantContext | null
 ): void => {
   const canUse =
     ALLOWED_ROLES.includes(authContext.user.role) &&
@@ -35,12 +38,16 @@ export const registerGetEventAttendeesTool = (
     return;
   }
 
+  const pPlural = tenantContext?.terminology.Participant.plural || 'משתתפים';
+  const evSingular = tenantContext?.terminology.Event.singular || 'אירוע';
+  const evPlural = tenantContext?.terminology.Event.plural || 'אירועים';
+
   server.registerTool(
     'get_event_attendees',
     {
-      title: 'משתתפים שהגיעו לאירוע',
+      title: `${pPlural} שהגיעו ל${evSingular}`,
       description:
-        'מחזיר את רשימת כל המשתתפים שהגיעו (נרשמה להם כניסה) לאירוע מסוים. ניתן להעביר eventId (מזהה האירוע) או eventName (שם האירוע או חלק ממנו). אם לא מועבר אף אחד מהם, הכלי יחזיר את רשימת האירועים האחרונים כדי שניתן יהיה לבחור.',
+        `מחזיר את רשימת כל ה${pPlural} שהגיעו (נרשמה להם כניסה) ל${evSingular} מסוים. ניתן להעביר eventId (מזהה ה${evSingular}) או eventName (שם ה${evSingular} או חלק ממנו). אם לא מועבר אף אחד מהם, הכלי יחזיר את רשימת ה${evPlural} האחרונים כדי שניתן יהיה לבחור.`,
       inputSchema: {
         eventId: z
           .string()
@@ -93,6 +100,24 @@ export const registerGetEventAttendeesTool = (
           };
         }
 
+        const tenantFilter: Record<string, any> = {};
+        if (authContext.user.role !== UserRole.SuperAdmin) {
+          if (!authContext.tenantId || !mongoose.Types.ObjectId.isValid(authContext.tenantId)) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'המשתמש אינו משויך לארגון תקין',
+                },
+              ],
+            };
+          }
+          tenantFilter.tenantId = new mongoose.Types.ObjectId(authContext.tenantId);
+        } else if (authContext.tenantId && mongoose.Types.ObjectId.isValid(authContext.tenantId)) {
+          tenantFilter.tenantId = new mongoose.Types.ObjectId(authContext.tenantId);
+        }
+
         let targetEvent: any = null;
 
         if (eventId) {
@@ -102,7 +127,7 @@ export const registerGetEventAttendeesTool = (
               content: [{ type: 'text', text: 'מזהה האירוע אינו תקין' }],
             };
           }
-          targetEvent = await EventModel.findById(eventId).lean();
+          targetEvent = await EventModel.findOne({ _id: eventId, ...tenantFilter }).lean();
           if (!targetEvent) {
             return {
               isError: true,
@@ -112,6 +137,7 @@ export const registerGetEventAttendeesTool = (
         } else if (eventName) {
           const escaped = escapeRegex(eventName);
           const matchingEvents = await EventModel.find({
+            ...tenantFilter,
             name: { $regex: escaped, $options: 'i' },
           })
             .sort({ date: -1 })
@@ -119,7 +145,7 @@ export const registerGetEventAttendeesTool = (
             .lean();
 
           if (matchingEvents.length === 0) {
-            const recentEvents = await EventModel.find({})
+            const recentEvents = await EventModel.find({ ...tenantFilter })
               .sort({ date: -1 })
               .limit(10)
               .lean();
@@ -169,7 +195,7 @@ export const registerGetEventAttendeesTool = (
             targetEvent = matchingEvents[0];
           }
         } else {
-          const recentEvents = await EventModel.find({})
+          const recentEvents = await EventModel.find({ ...tenantFilter })
             .sort({ date: -1 })
             .limit(20)
             .lean();
@@ -196,31 +222,51 @@ export const registerGetEventAttendeesTool = (
         const safeLimit = Math.min(200, Math.max(1, limit));
         const skip = (safePage - 1) * safeLimit;
 
+        const entryFilter: Record<string, any> = {
+          eventId: targetEvent._id,
+          ...(targetEvent.tenantId ? { tenantId: targetEvent.tenantId } : tenantFilter),
+        };
+
         const [entries, totalAttendees] = await Promise.all([
-          EntryModel.find({ eventId: targetEvent._id })
+          EntryModel.find(entryFilter)
             .populate('participantId', 'name family phone city groupType isApproved')
             .populate('scannerId', 'name username')
             .sort({ entryTime: 1 })
             .skip(skip)
             .limit(safeLimit)
             .lean(),
-          EntryModel.countDocuments({ eventId: targetEvent._id }),
+          EntryModel.countDocuments(entryFilter),
         ]);
+
+        const hiddenFields = tenantContext?.hiddenFields ?? new Set<string>();
+        const hidePhone = isFieldHidden('Participant', 'phone', hiddenFields);
+        const hideCity = isFieldHidden('Participant', 'city', hiddenFields);
+        const groupLabelMap = new Map<string, string>();
+        for (const gt of tenantContext?.groupTypes || []) {
+          groupLabelMap.set(gt.key.toLowerCase(), gt.label);
+          groupLabelMap.set(gt.label.trim().toLowerCase(), gt.label);
+        }
 
         const attendees = entries.map((entry: any) => {
           const participant = entry.participantId as any;
           const scanner = entry.scannerId as any;
+          const rawGroupType = participant?.groupType ?? null;
+          const groupTypeLabel = rawGroupType
+            ? groupLabelMap.get(String(rawGroupType).trim().toLowerCase()) ||
+              rawGroupType
+            : null;
           return {
             entryId: entry._id.toString(),
             participantId: participant?._id?.toString() || null,
             fullName: participant
               ? `${participant.name} ${participant.family}`.trim()
-              : 'משתתף לא זמין',
+              : `${tenantContext?.terminology.Participant.singular || 'משתתף'} לא זמין`,
             name: participant?.name ?? null,
             family: participant?.family ?? null,
-            phone: participant?.phone ?? null,
-            city: participant?.city ?? null,
-            groupType: participant?.groupType ?? null,
+            ...(hidePhone ? {} : { phone: participant?.phone ?? null }),
+            ...(hideCity ? {} : { city: participant?.city ?? null }),
+            groupType: rawGroupType,
+            ...(groupTypeLabel ? { groupTypeLabel } : {}),
             entryTime: entry.entryTime
               ? new Date(entry.entryTime).toISOString()
               : null,

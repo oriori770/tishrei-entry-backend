@@ -1,9 +1,11 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import mongoose from 'mongoose';
+import { EventModel } from '../models/Event';
 import {
   recommendationClient,
   RecommendationServiceError,
 } from '../services/recommendationClient';
+import { TenantRequest } from '../middleware/tenant';
 
 const handleRecommendationError = (res: Response, error: unknown): void => {
   if (error instanceof RecommendationServiceError) {
@@ -48,24 +50,34 @@ const handleRecommendationError = (res: Response, error: unknown): void => {
   });
 };
 
-export const getCategories = async (req: Request, res: Response): Promise<void> => {
+export const getCategories = async (req: TenantRequest, res: Response): Promise<void> => {
   try {
-    const groupId =
-      typeof req.query.group_id === 'string' && req.query.group_id.trim()
-        ? req.query.group_id.trim()
-        : 'default';
-    const categories = await recommendationClient.getCategories(groupId);
-    res.status(200).json({
-      success: true,
-      data: categories,
-    });
+    const tenantId = req.tenantId!.toString();
+    try {
+      const categories = await recommendationClient.getCategories(tenantId);
+      res.status(200).json({
+        success: true,
+        data: categories,
+      });
+      return;
+    } catch (recError) {
+      // Fallback gracefully to the tenant's MongoDB categories if recommendation service is offline
+      if (req.tenant && Array.isArray(req.tenant.categories)) {
+        res.status(200).json({
+          success: true,
+          data: req.tenant.categories.filter((c) => c.is_active !== false),
+        });
+        return;
+      }
+      throw recError;
+    }
   } catch (error) {
     handleRecommendationError(res, error);
   }
 };
 
 export const getEventRecommendations = async (
-  req: Request,
+  req: TenantRequest,
   res: Response
 ): Promise<void> => {
   try {
@@ -74,6 +86,16 @@ export const getEventRecommendations = async (
       res.status(400).json({
         success: false,
         error: 'מזהה אירוע לא תקין',
+      });
+      return;
+    }
+
+    // Enforce tenant ownership before forwarding to recommendation service
+    const event = await EventModel.findOne({ _id: eventId, tenantId: req.tenantId }).lean();
+    if (!event) {
+      res.status(404).json({
+        success: false,
+        error: 'האירוע לא נמצא',
       });
       return;
     }
@@ -106,6 +128,7 @@ export const getEventRecommendations = async (
         top_k: topK,
         group_type: groupType,
         exclude_checked_in: excludeCheckedIn,
+        tenant_id: req.tenantId!.toString(),
       },
       req.headers.authorization
     );
@@ -121,7 +144,7 @@ export const getEventRecommendations = async (
 };
 
 export const classifyEvent = async (
-  req: Request,
+  req: TenantRequest,
   res: Response
 ): Promise<void> => {
   try {
@@ -134,8 +157,22 @@ export const classifyEvent = async (
       return;
     }
 
+    // Enforce tenant ownership before classifying
+    const event = await EventModel.findOne({ _id: eventId, tenantId: req.tenantId }).lean();
+    if (!event) {
+      res.status(404).json({
+        success: false,
+        error: 'האירוע לא נמצא',
+      });
+      return;
+    }
+
     const force = req.query.force === 'true' || req.body?.force === true;
-    const result = await recommendationClient.classifyEventStrict(eventId, force);
+    const result = await recommendationClient.classifyEventStrict(
+      eventId,
+      force,
+      req.tenantId!.toString()
+    );
 
     res.status(200).json({
       success: true,
@@ -147,17 +184,15 @@ export const classifyEvent = async (
 };
 
 export const triggerBackfill = async (
-  req: Request,
+  req: TenantRequest,
   res: Response
 ): Promise<void> => {
   try {
-    const groupId =
-      typeof req.query.group_id === 'string' && req.query.group_id.trim()
-        ? req.query.group_id.trim()
-        : undefined;
+    // Always scope backfill strictly to the active tenant
+    const tenantId = req.tenantId!.toString();
 
     const result = await recommendationClient.triggerBackfill(
-      groupId,
+      tenantId,
       req.headers.authorization
     );
 

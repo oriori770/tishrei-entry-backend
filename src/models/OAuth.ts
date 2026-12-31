@@ -190,6 +190,7 @@ export interface OAuthAuthCodeDocument extends Document {
   codeHash: string;
   clientId: string;
   userId: mongoose.Types.ObjectId;
+  tenantId?: mongoose.Types.ObjectId | null;
   redirectUri: string;
   codeChallenge: string;
   codeChallengeMethod: 'S256';
@@ -216,6 +217,11 @@ const oauthAuthCodeSchema = new Schema<OAuthAuthCodeDocument>(
       type: Schema.Types.ObjectId,
       ref: 'User',
       required: true,
+    },
+    tenantId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Tenant',
+      default: null,
     },
     redirectUri: {
       type: String,
@@ -265,6 +271,7 @@ export const OAuthAuthCodeModel = mongoose.model<OAuthAuthCodeDocument>(
 // 4. Issued OAuth Access + Refresh Tokens (stored hashed only)
 export interface OAuthTokenDocument extends Document {
   userId: mongoose.Types.ObjectId;
+  tenantId?: mongoose.Types.ObjectId | null;
   clientId: string;
   clientName: string;
   authCodeId?: mongoose.Types.ObjectId | null;
@@ -286,6 +293,11 @@ const oauthTokenSchema = new Schema<OAuthTokenDocument>(
       type: Schema.Types.ObjectId,
       ref: 'User',
       required: true,
+    },
+    tenantId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Tenant',
+      default: null,
     },
     clientId: {
       type: String,
@@ -359,6 +371,7 @@ const oauthTokenSchema = new Schema<OAuthTokenDocument>(
 );
 
 oauthTokenSchema.index({ userId: 1, revokedAt: 1 });
+oauthTokenSchema.index({ tenantId: 1, userId: 1, revokedAt: 1 });
 oauthTokenSchema.index({ authCodeId: 1 });
 
 export const OAuthTokenModel = mongoose.model<OAuthTokenDocument>(
